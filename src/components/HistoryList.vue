@@ -1,0 +1,246 @@
+<template>
+  <section class="history-list">
+    <header class="history-list__header">
+      <el-input
+        v-model="keyword"
+        size="small"
+        placeholder="搜索会话"
+        clearable
+        @input="emitSearch"
+        @clear="emitSearch"
+      >
+        <template #prefix>
+          <el-icon><Search /></el-icon>
+        </template>
+      </el-input>
+    </header>
+    <div class="history-list__filters">
+      <el-tag class="history-list__filter" effect="plain" type="info">全部</el-tag>
+      <el-tag class="history-list__filter" effect="plain" type="info">收藏</el-tag>
+    </div>
+    <div class="history-list__content">
+      <el-skeleton v-if="loading" animated :rows="6" />
+      <template v-else>
+        <div v-if="!groups.length" class="history-list__empty">
+          <el-empty description="还没有历史会话" :image-size="120">
+            <template #default>
+              <p class="history-list__empty-text">从左侧功能开始新的智能对话</p>
+              <el-button type="primary" size="small" @click="emit('create')">新建会话</el-button>
+            </template>
+          </el-empty>
+        </div>
+        <div v-else class="history-list__groups">
+          <section v-for="group in groups" :key="group.label" class="history-list__group">
+            <h3 class="history-list__group-title">{{ group.label }}</h3>
+            <ul class="history-list__items">
+              <li
+                v-for="item in group.items"
+                :key="item.session_id"
+                class="history-list__item"
+                :class="{ 'is-active': item.session_id === activeSessionId }"
+                @click="emit('select', item.session_id)"
+              >
+                <div class="history-list__item-main">
+                  <span class="history-list__item-title">{{ item.title || defaultTitle(item.tab) }}</span>
+                  <el-tag v-if="item.favorite" size="small" type="warning" effect="plain">收藏</el-tag>
+                </div>
+                <div class="history-list__item-meta">
+                  <span class="history-list__item-tab">{{ tabLabel(item.tab) }}</span>
+                  <span class="history-list__item-time">{{ formatRelativeTime(item.last_active) }}</span>
+                </div>
+              </li>
+            </ul>
+          </section>
+        </div>
+      </template>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { Search } from '@element-plus/icons-vue'
+import { computed, ref, watch } from 'vue'
+
+import type { SessionItem, TabKey } from '@/types'
+import { formatRelativeTime, getDateGroupLabel } from '@/utils/date'
+
+type SessionGroup = {
+  label: string
+  items: SessionItem[]
+}
+
+const TAB_LABELS: Record<TabKey, string> = {
+  qa: '通用问答',
+  write: '智能写作',
+  kb: '知识库问答',
+  data: '私域数据库',
+  meeting: '会议纪要',
+  vision: '影像识别',
+}
+
+const props = defineProps<{
+  sessions: SessionItem[]
+  loading?: boolean
+  activeSessionId?: string | null
+}>()
+
+const emit = defineEmits<{
+  (event: 'select', sessionId: string): void
+  (event: 'create'): void
+  (event: 'search', keyword: string): void
+}>()
+
+const keyword = ref('')
+
+const filteredSessions = computed(() => {
+  if (!keyword.value) return props.sessions
+  const q = keyword.value.toLowerCase()
+  return props.sessions.filter((item) => {
+    const title = item.title?.toLowerCase() ?? ''
+    return title.includes(q)
+  })
+})
+
+const groups = computed<SessionGroup[]>(() => {
+  const record = new Map<string, SessionItem[]>()
+  filteredSessions.value.forEach((item) => {
+    const label = getDateGroupLabel(item.last_active)
+    const list = record.get(label) ?? []
+    list.push(item)
+    record.set(label, list)
+  })
+  return Array.from(record.entries()).map(([label, items]) => ({
+    label,
+    items: items.sort((a, b) => new Date(b.last_active).getTime() - new Date(a.last_active).getTime()),
+  }))
+})
+
+const emitSearch = () => {
+  emit('search', keyword.value)
+}
+
+watch(
+  () => props.sessions,
+  () => {
+    if (!props.sessions.length) {
+      keyword.value = ''
+    }
+  },
+)
+
+const tabLabel = (tab: TabKey) => TAB_LABELS[tab]
+
+const defaultTitle = (tab: TabKey) => `${TAB_LABELS[tab]}会话`
+</script>
+
+<style scoped>
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--ai-surface);
+  height: 100%;
+}
+
+.history-list__header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.history-list__filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.history-list__filter {
+  cursor: pointer;
+  border-radius: 999px;
+}
+
+.history-list__content {
+  flex: 1;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.history-list__groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.history-list__group-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ai-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.history-list__items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-list__item {
+  border-radius: 10px;
+  padding: 10px 12px;
+  background-color: var(--ai-surface-muted);
+  cursor: pointer;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-list__item:hover {
+  background-color: var(--ai-surface-hover);
+}
+
+.history-list__item.is-active {
+  background-color: var(--ai-surface-active);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+.history-list__item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-list__item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ai-text-primary);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-list__item-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ai-text-secondary);
+}
+
+.history-list__empty {
+  padding: 24px 0;
+}
+
+.history-list__empty-text {
+  margin: 8px 0;
+  color: var(--ai-text-secondary);
+  font-size: 14px;
+}
+</style>

@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { http } from '../utils/http'
 import { useSSE } from '../composables/useSSE'
@@ -74,12 +74,24 @@ async function ask() {
     if (!cid) throw new Error('后端未返回会话ID')
 
     // 2) 开始 SSE 流
-    if (stopSSE) { stopSSE(); stopSSE = null }
-    stopSSE = useSSE(`/ai/api/chat/stream?cid=${encodeURIComponent(cid)}`, (evt) => {
-      if (typeof evt === 'string') { streamText.value += evt }
-      else if (evt?.text) { streamText.value += evt.text }
-      else if (evt?.event === 'done') { /* 可做收尾 */ }
-    })
+    if (stopSSE) {
+      stopSSE()
+      stopSSE = null
+    }
+    const controller = useSSE(
+      `/ai/api/chat/stream?cid=${encodeURIComponent(cid)}`,
+      {
+        onMessage: (payload) => {
+          if (typeof payload === 'string') {
+            streamText.value += payload
+          } else if (payload && typeof payload === 'object' && 'text' in payload) {
+            streamText.value += String((payload as Record<string, unknown>).text ?? '')
+          }
+        },
+      },
+      { withCredentials: true },
+    )
+    stopSSE = controller.stop
     // 重载会话列表
     loadSessions()
   } finally {
@@ -92,4 +104,11 @@ function goFull() {
 }
 
 onMounted(loadSessions)
+
+onBeforeUnmount(() => {
+  if (stopSSE) {
+    stopSSE()
+    stopSSE = null
+  }
+})
 </script>

@@ -1,13 +1,34 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import type { RouteRecordRaw } from 'vue-router'  // 👈 纯类型用 type-only
+import type { RouteRecordRaw } from 'vue-router'
 
 const routes: RouteRecordRaw[] = [
-    { path: '/',        component: () => import('../pages/Mini.vue') },
-    { path: '/full',    component: () => import('../pages/Full.vue') },
-    { path: '/:pathMatch(.*)*', redirect: '/' }
+  {
+    path: '/',
+    redirect: { path: '/full', query: { tab: 'qa' } },
+  },
+  {
+    path: '/full',
+    name: 'Full',
+    component: () => import('@/pages/Full.vue'),
+  },
+  {
+    path: '/session/:id',
+    name: 'SessionDetail',
+    component: () => import('@/pages/Full.vue'),
+  },
+  {
+    path: '/mini',
+    name: 'Mini',
+    component: () => import('@/pages/Mini.vue'),
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    redirect: '/full',
+  },
 ]
 
 export default createRouter({
-    history: createWebHistory('/ai/'),   // 重点：与 Vite base 一致
-    routes
+  history: createWebHistory('/ai/'),
+  routes,
+  scrollBehavior: () => ({ top: 0 }),
 })
