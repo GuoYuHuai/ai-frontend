@@ -21,9 +21,15 @@
           :tab="currentTab"
           :session-id="sessionId"
           :is-mobile="isMobile"
+          :messages="chat.messages"
+          :upload-tasks="uploadTasks"
+          :attachments="completedAttachments"
+          :is-streaming="chat.streaming"
+          :is-sending="chat.sending"
           @start-new="handleNewSession"
           @use-example="handleExample"
           @toggle-sidebar="openDrawer"
+          @remove-attachment="handleRemoveAttachment"
         />
         <InputBar
           v-model="draft"
@@ -31,11 +37,12 @@
           :placeholder="inputPlaceholder"
           :submit-label="submitLabel"
           @submit="handleSubmit"
-          @pick-attachment="notifyAttachment"
+          @pick-attachment="handlePickAttachment"
           @toggle-language="notifyLanguage"
           @start-voice="notifyVoice"
           @clear="handleClear"
         />
+        <input ref="fileInputRef" class="full-file-input" type="file" multiple @change="handleFileChange" />
       </main>
     </div>
     <el-drawer
@@ -70,6 +77,9 @@ import HistoryList from '@/components/HistoryList.vue'
 import InputBar from '@/components/InputBar.vue'
 import SidebarNav from '@/components/SidebarNav.vue'
 import type { TabKey } from '@/types'
+import { useChatSession } from '@/composables/useChatSession'
+import { useUploader } from '@/composables/useUploader'
+import type { UploadTask } from '@/composables/useUploader'
 import { useSessionStore } from '@/store/sessionStore'
 import { useUIStore } from '@/store/uiStore'
 
@@ -77,6 +87,12 @@ const router = useRouter()
 const route = useRoute()
 const sessionStore = useSessionStore()
 const uiStore = useUIStore()
+const chat = useChatSession()
+const uploader = useUploader({
+  chunkSize: 2 * 1024 * 1024,
+  concurrency: 2,
+  validation: { maxSize: 50 * 1024 * 1024 },
+})
 
 const TABS: TabKey[] = ['qa', 'write', 'kb', 'data', 'meeting', 'vision']
 const DEFAULT_TAB: TabKey = 'qa'
@@ -123,23 +139,68 @@ watch(
 
 watch(
   sessionId,
-  (id) => {
+  (id, previous) => {
     sessionStore.setCurrentSession(id)
+    if (id !== previous) {
+      chat.setSessionId(id, { reset: true })
+    }
   },
   { immediate: true },
+)
+
+watch(
+  () => chat.sessionId.value,
+  (id) => {
+    if (!id || sessionId.value === id) return
+    router.replace({ path: `/session/${id}`, query: { tab: currentTab.value } })
+  },
 )
 
 const sessions = computed(() => sessionStore.sessions)
 
 const draft = ref('')
 
-const inputDisabled = computed(() => currentTab.value !== 'qa')
-const inputPlaceholder = computed(() =>
-  currentTab.value === 'qa'
-    ? '请输入您的问题，Enter 发送 / Shift+Enter 换行'
-    : '该功能暂未开放，敬请期待',
+const uploadTasks = computed<UploadTask[]>(() => uploader.tasks.value)
+const completedAttachments = computed(() =>
+  uploadTasks.value.filter((task) => task.status === 'success' && task.attachment),
 )
-const submitLabel = computed(() => (currentTab.value === 'qa' ? '发送' : '待上线'))
+const attachmentsForSend = computed(() =>
+  completedAttachments.value.map((task) => task.attachment!).filter(Boolean),
+)
+const pendingUploadTasks = computed(() =>
+  uploadTasks.value.filter((task) => task.status === 'pending' || task.status === 'uploading'),
+)
+const failedUploadTasks = computed(() =>
+  uploadTasks.value.filter((task) => task.status === 'error'),
+)
+
+const hasPendingUploads = computed(() => pendingUploadTasks.value.length > 0)
+const hasFailedUploads = computed(() => failedUploadTasks.value.length > 0)
+
+const inputDisabled = computed(
+  () =>
+    currentTab.value !== 'qa' ||
+    hasPendingUploads.value ||
+    chat.sending.value ||
+    chat.streaming.value,
+)
+
+const inputPlaceholder = computed(() => {
+  if (currentTab.value === 'qa') {
+    if (hasPendingUploads.value) {
+      return '附件上传中，请稍候…'
+    }
+    return '请输入您的问题，Enter 发送 / Shift+Enter 换行'
+  }
+  return '该功能暂未开放，敬请期待'
+})
+
+const submitLabel = computed(() => {
+  if (currentTab.value !== 'qa') return '待上线'
+  if (hasPendingUploads.value) return '上传中…'
+  if (chat.sending.value || chat.streaming.value) return '生成中…'
+  return '发送'
+})
 
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1440)
 
@@ -169,6 +230,8 @@ watch(isMobile, (value) => {
   }
 })
 
+const fileInputRef = ref<HTMLInputElement | null>(null)
+
 const handleTabChange = (tab: TabKey) => {
   const targetPath = sessionId.value ? `/session/${sessionId.value}` : '/full'
   router.push({ path: targetPath, query: { tab } })
@@ -180,9 +243,16 @@ const handleSessionSelect = (targetSessionId: string) => {
   drawerVisible.value = false
 }
 
-const handleNewSession = () => {
+const clearDraftAndUploads = () => {
   draft.value = ''
-  sessionStore.setCurrentSession(null)
+  if (!hasPendingUploads.value) {
+    uploader.clear()
+  }
+}
+
+const handleNewSession = () => {
+  clearDraftAndUploads()
+  chat.reset()
   router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
 }
 
@@ -190,17 +260,60 @@ const handleExample = (question: string) => {
   draft.value = question
 }
 
-const handleSubmit = (value: string) => {
-  if (!value) return
-  ElMessage({
-    message: `已提交示例问题：${value}`,
-    type: 'success',
-  })
-  draft.value = ''
+const handlePickAttachment = () => {
+  fileInputRef.value?.click()
 }
 
-const notifyAttachment = () => {
-  ElMessage.info('附件上传功能即将上线')
+const handleFileChange = (event: Event) => {
+  const target = event.target as HTMLInputElement | null
+  if (!target?.files?.length) return
+  const tasks = uploader.addFiles(target.files)
+  tasks.forEach((task) => {
+    if (task.status === 'error' && task.error) {
+      ElMessage.error(task.error)
+    } else {
+      uploader
+        .waitForTask(task.id)
+        .catch((error) => {
+          const message = error instanceof Error ? error.message : '上传失败'
+          ElMessage.error(message)
+        })
+    }
+  })
+  target.value = ''
+}
+
+const handleRemoveAttachment = (taskId: string) => {
+  uploader.removeTask(taskId)
+}
+
+const handleSubmit = async (value: string) => {
+  if (!value.trim()) return
+  if (currentTab.value !== 'qa') return
+  if (hasPendingUploads.value) {
+    ElMessage.warning('附件正在上传，请稍候再试')
+    return
+  }
+  if (hasFailedUploads.value) {
+    ElMessage.error('存在上传失败的附件，请先处理后再发送')
+    return
+  }
+  try {
+    const response = await chat.sendMessage({
+      content: value,
+      attachments: attachmentsForSend.value,
+      sessionId: sessionId.value,
+    })
+    if (!sessionId.value && response.session_id) {
+      router.push({ path: `/session/${response.session_id}`, query: { tab: currentTab.value } })
+    }
+    clearDraftAndUploads()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '发送失败'
+    ElMessage.error(message)
+  } finally {
+    draft.value = ''
+  }
 }
 
 const notifyLanguage = () => {
@@ -272,6 +385,10 @@ const handleSearch = (keyword: string) => {
   flex-direction: column;
   gap: 16px;
   height: 100%;
+}
+
+.full-file-input {
+  display: none;
 }
 
 @media (max-width: 1439px) {
