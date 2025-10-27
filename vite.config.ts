@@ -1,23 +1,86 @@
 import { fileURLToPath, URL } from 'node:url'
 
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
+import type { ProxyOptions } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-export default defineConfig({
-  base: '/ai/',                // 生产环境挂在 OA 的 /ai 路径
-  plugins: [vue()],
-  resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
-  },
-  server: {
-    port: 5173,
-    // 本地开发代理到你的 Python 后端，避免 CORS（按需改 target）
-    proxy: {
-      '/ai/api': { target: 'http://127.0.0.1:8000', changeOrigin: true },
-      '/ai/ws':  { target: 'http://127.0.0.1:8000', ws: true, changeOrigin: true }
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '')
+  const backendUrl = env.VITE_BACKEND_URL || 'http://172.31.11.100:18000'
+
+  const normalizeProxyBase = (value?: string) => {
+    if (!value) return ''
+    if (/^(?:[a-z][a-z\d+\-.]*:)?\/\//i.test(value)) {
+      return ''
     }
-  },
-  build: { outDir: 'dist' }
+    const trimmed = value.trim()
+    if (!trimmed) return ''
+    return trimmed.startsWith('/') ? trimmed.replace(/\/+$/, '') : `/${trimmed.replace(/\/+$/, '')}`
+  }
+
+  const trimPrefix = (path: string, prefix: string) =>
+    path.startsWith(prefix) ? path.slice(prefix.length) || '/' : path
+
+  const proxies: Record<string, ProxyOptions> = {}
+
+  const apiBase = normalizeProxyBase(env.VITE_API_BASE_URL)
+  const sseBase = normalizeProxyBase(env.VITE_SSE_BASE_PATH)
+  const wsBase = normalizeProxyBase(env.VITE_WS_BASE_PATH)
+
+  if (apiBase) {
+    proxies[apiBase] = {
+      target: backendUrl,
+      changeOrigin: true,
+      rewrite: (path) => trimPrefix(path, apiBase),
+    }
+  } else {
+    ;['/auth', '/file', '/speech', '/tasks', '/chat', '/health'].forEach((prefix) => {
+      proxies[prefix] = {
+        target: backendUrl,
+        changeOrigin: true,
+      }
+    })
+  }
+
+  if (sseBase) {
+    proxies[sseBase] = {
+      target: backendUrl,
+      changeOrigin: true,
+      rewrite: (path) => trimPrefix(path, sseBase),
+    }
+  }
+
+  if (wsBase) {
+    proxies[wsBase] = {
+      target: backendUrl.replace(/^http/, 'ws'),
+      changeOrigin: true,
+      ws: true,
+      rewrite: (path) => trimPrefix(path, wsBase),
+    }
+  } else {
+    proxies['/ws'] = {
+      target: backendUrl.replace(/^http/, 'ws'),
+      changeOrigin: true,
+      ws: true,
+    }
+    proxies['/sse'] = {
+      target: backendUrl,
+      changeOrigin: true,
+    }
+  }
+
+  return {
+    base: '/ai/',
+    plugins: [vue()],
+    resolve: {
+      alias: {
+        '@': fileURLToPath(new URL('./src', import.meta.url)),
+      },
+    },
+    server: {
+      port: 5173,
+      proxy: proxies,
+    },
+    build: { outDir: 'dist' },
+  }
 })

@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 
-import { consumeTicket, fetchCurrentUser } from '@/apis/auth'
+import { fetchCurrentUser, redeemOtt, type RedeemOttResponse } from '@/apis/auth'
 import type { UserProfile } from '@/types'
 import { useUserStore } from '@/store/userStore'
 
@@ -11,6 +11,13 @@ const extractMessage = (error: unknown): string => {
     return String((error as Record<string, unknown>).message)
   }
   return '未知错误'
+}
+
+const applyRedeemResult = (store: ReturnType<typeof useUserStore>, result: RedeemOttResponse) => {
+  store.setToken(result.access_token, result.expires_in)
+  if (result.user) {
+    store.setProfile(result.user)
+  }
 }
 
 export const useAuth = () => {
@@ -38,12 +45,13 @@ export const useAuth = () => {
     }
   }
 
-  const loginWithTicket = async (ticket: string): Promise<UserProfile> => {
+  const loginWithOtt = async (ott: string): Promise<UserProfile> => {
     loading.value = true
     error.value = null
     try {
-      await consumeTicket({ ticket })
-      return await refreshUser()
+      const result = await redeemOtt({ ott })
+      applyRedeemResult(userStore, result)
+      return result.user
     } catch (err) {
       error.value = extractMessage(err)
       throw err
@@ -53,15 +61,16 @@ export const useAuth = () => {
   }
 
   const logout = () => {
-    setProfile(null)
+    userStore.reset()
   }
 
   return {
     user: computed(() => userStore.profile),
     isAuthenticated: computed(() => userStore.isAuthenticated),
+    hasValidToken: computed(() => userStore.hasValidToken),
     loading,
     error,
-    loginWithTicket,
+    loginWithOtt,
     refreshUser,
     logout,
   }

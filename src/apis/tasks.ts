@@ -1,7 +1,9 @@
+import { SSE_BASE_PATH } from '@/config'
 import type { TaskEvent } from '@/types'
+import { joinUrl } from '@/utils/url'
 
 export const createTaskStreamUrl = (taskId: string): string =>
-  `/ai/api/tasks/${encodeURIComponent(taskId)}/events`
+  joinUrl(SSE_BASE_PATH, `/tasks/${encodeURIComponent(taskId)}/events`)
 
 export const parseTaskEvent = (raw: string): TaskEvent | null => {
   try {
