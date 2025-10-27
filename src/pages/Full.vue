@@ -206,6 +206,14 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => chat.sessionId.value,
+  (id) => {
+    if (!id || sessionId.value === id) return
+    router.replace({ path: `/session/${id}`, query: { tab: currentTab.value } })
+  },
+)
+
 const sessions = computed(() => sessionStore.sessions)
 
 const draft = ref('')
