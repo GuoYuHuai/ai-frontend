@@ -22,6 +22,14 @@
     </header>
     <div ref="scrollContainer" class="chat-area__body">
       <template v-if="tab === 'qa'">
+        <el-alert
+          v-if="!chatEnabled"
+          class="chat-area__notice"
+          type="info"
+          show-icon
+          title="对话接口尚未上线"
+          description="当前仅支持调试附件上传能力，发送提问将在后端接口就绪后开放。"
+        />
         <div v-if="messageList.length" class="chat-area__conversation">
           <article
             v-for="message in messageList"
@@ -155,6 +163,7 @@ const props = defineProps<{
   attachments?: MaybeRef<UploadTask[]>
   isStreaming?: MaybeRef<boolean>
   isSending?: MaybeRef<boolean>
+  chatEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -169,6 +178,8 @@ const qaExamples = [
   '根据制度《差旅管理办法》，出差审批需要哪些材料？',
   '请生成一封回访客户的邮件模板，语气专业友好',
 ]
+
+const chatEnabled = computed(() => props.chatEnabled ?? true)
 
 const messageList = computed(() => toValue(props.messages) ?? [])
 const uploadTaskList = computed(() => toValue(props.uploadTasks) ?? [])
@@ -331,6 +342,10 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.chat-area__notice {
+  margin-bottom: 8px;
 }
 
 .chat-area__conversation {

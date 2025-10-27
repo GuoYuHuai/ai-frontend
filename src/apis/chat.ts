@@ -1,7 +1,9 @@
 import type { AxiosResponse } from 'axios'
 
+import { WS_BASE_PATH } from '@/config'
 import type { ChatEvent } from '@/types'
 import { http } from '@/utils/http'
+import { joinUrl } from '@/utils/url'
 
 export interface ChatRequest {
   message: string
@@ -27,7 +29,12 @@ export const createChatSocketUrl = (sessionId: string, replyId: string): string 
     session_id: sessionId,
     reply_id: replyId,
   })
-  return `${protocol}://${host}/ai-api/ws/chat?${params.toString()}`
+  const base = WS_BASE_PATH
+  const path = joinUrl(base, '/chat')
+  if (/^wss?:\/\//i.test(base)) {
+    return `${path}?${params.toString()}`
+  }
+  return `${protocol}://${host}${path}?${params.toString()}`
 }
 
 export const parseChatEvent = (raw: string): ChatEvent | null => {

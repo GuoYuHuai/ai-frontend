@@ -2,6 +2,7 @@ import { ElMessage } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 
 import { createChatSocketUrl, parseChatEvent, sendChatMessage } from '@/apis/chat'
+import { CHAT_FEATURE_ENABLED } from '@/config'
 import type { Attachment, ChatEvent, ChatMessage } from '@/types'
 import { useWS } from '@/composables/useWS'
 
@@ -142,15 +143,18 @@ export const useChatSession = () => {
     sessionId: overrideSessionId,
     options,
   }: SendMessagePayload) => {
-    if (!content.trim()) {
-      throw new Error('请输入内容')
-    }
-    if (sending.value || streaming.value) {
-      throw new Error('正在处理上一条消息，请稍候')
-    }
+  if (!content.trim()) {
+    throw new Error('请输入内容')
+  }
+  if (sending.value || streaming.value) {
+    throw new Error('正在处理上一条消息，请稍候')
+  }
+  if (!CHAT_FEATURE_ENABLED) {
+    throw new Error('对话功能尚未接入后端接口，当前仅支持附件上传测试')
+  }
 
-    sending.value = true
-    error.value = null
+  sending.value = true
+  error.value = null
 
     const userMessage: ChatMessage = {
       id: generateId(),

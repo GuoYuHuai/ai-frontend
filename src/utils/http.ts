@@ -1,4 +1,6 @@
 import axios, { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
+
+import { API_BASE_URL } from '@/config'
 import { ElMessage } from 'element-plus'
 
 export interface ApiResponse<T = unknown> {
@@ -28,7 +30,7 @@ export const setHttpAuthToken = (token: string | null) => {
 }
 
 export const http = axios.create({
-  baseURL: '/ai-api',
+  baseURL: API_BASE_URL,
   withCredentials: true,
   timeout: 30000,
 })
