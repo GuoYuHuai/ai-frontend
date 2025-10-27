@@ -27,7 +27,7 @@ export const createChatSocketUrl = (sessionId: string, replyId: string): string 
     session_id: sessionId,
     reply_id: replyId,
   })
-  return `${protocol}://${host}/ai/ws/chat?${params.toString()}`
+  return `${protocol}://${host}/ai-api/ws/chat?${params.toString()}`
 }
 
 export const parseChatEvent = (raw: string): ChatEvent | null => {

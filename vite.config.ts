@@ -18,8 +18,22 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       proxy: {
-        '/ai/api': { target: backendUrl, changeOrigin: true },
-        '/ai/ws': { target: backendUrl, ws: true, changeOrigin: true },
+        '/ai-api/ws': {
+          target: backendUrl.replace(/^http/, 'ws'),
+          changeOrigin: true,
+          ws: true,
+          rewrite: (path) => path.replace(/^\/ai-api\//, ''),
+        },
+        '/ai-api/sse': {
+          target: backendUrl,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/ai-api\//, ''),
+        },
+        '/ai-api': {
+          target: backendUrl,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/ai-api/, ''),
+        },
       },
     },
     build: { outDir: 'dist' },

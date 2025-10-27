@@ -38,4 +38,4 @@ export const transcribeSpeech = async (
   return response.data
 }
 
-export const createAsrWebSocketUrl = (): string => '/ai/ws/asr'
+export const createAsrWebSocketUrl = (): string => '/ai-api/ws/asr'

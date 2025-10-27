@@ -28,7 +28,7 @@ export const setHttpAuthToken = (token: string | null) => {
 }
 
 export const http = axios.create({
-  baseURL: '/ai/api',
+  baseURL: '/ai-api',
   withCredentials: true,
   timeout: 30000,
 })
