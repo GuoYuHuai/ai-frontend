@@ -1,7 +1,7 @@
 import type { TaskEvent } from '@/types'
 
 export const createTaskStreamUrl = (taskId: string): string =>
-  `/ai/api/tasks/${encodeURIComponent(taskId)}/events`
+  `/ai-api/tasks/${encodeURIComponent(taskId)}/events`
 
 export const parseTaskEvent = (raw: string): TaskEvent | null => {
   try {

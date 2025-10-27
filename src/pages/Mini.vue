@@ -79,7 +79,7 @@ async function ask() {
       stopSSE = null
     }
     const controller = useSSE(
-      `/ai/api/chat/stream?cid=${encodeURIComponent(cid)}`,
+      `/ai-api/chat/stream?cid=${encodeURIComponent(cid)}`,
       {
         onMessage: (payload) => {
           if (typeof payload === 'string') {
