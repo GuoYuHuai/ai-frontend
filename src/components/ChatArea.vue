@@ -20,10 +20,51 @@
         <el-button type="primary" plain size="small" @click="emit('start-new')">新建会话</el-button>
       </div>
     </header>
-    <div class="chat-area__body">
+    <div ref="scrollContainer" class="chat-area__body">
       <template v-if="tab === 'qa'">
-        <div v-if="sessionId" class="chat-area__history-placeholder">
-          <el-empty description="继续对话，或在输入框提出新问题" :image-size="120" />
+        <div v-if="messageList.length" class="chat-area__conversation">
+          <article
+            v-for="message in messageList"
+            :key="message.id"
+            class="chat-message"
+            :class="[
+              `chat-message--${message.role}`,
+              { 'is-streaming': message.status === 'streaming', 'is-error': message.status === 'error' },
+            ]"
+          >
+            <div class="chat-message__meta">
+              <span class="chat-message__role">{{ roleLabel(message.role) }}</span>
+              <span class="chat-message__time">{{ formatRelativeTime(message.created) }}</span>
+            </div>
+            <div class="chat-message__content">
+              <p v-if="message.content" class="chat-message__text">{{ message.content }}</p>
+              <div v-else-if="message.status === 'streaming'" class="chat-message__placeholder">
+                <el-icon class="chat-message__spinner"><Loading /></el-icon>
+                <span>正在生成回复…</span>
+              </div>
+              <div v-else-if="message.status === 'error'" class="chat-message__placeholder">回复失败</div>
+            </div>
+            <ul v-if="message.attachments?.length" class="chat-message__attachments">
+              <li v-for="attachment in message.attachments" :key="attachment.file_id" class="chat-message__attachment">
+                <el-icon><Paperclip /></el-icon>
+                <span class="chat-message__attachment-name">{{ attachment.filename }}</span>
+                <span class="chat-message__attachment-size">{{ formatFileSize(attachment.size) }}</span>
+              </li>
+            </ul>
+            <ul v-if="message.references?.length" class="chat-message__references">
+              <li
+                v-for="(reference, index) in message.references"
+                :key="`${message.id}-ref-${index}`"
+                class="chat-message__reference"
+              >
+                <span class="chat-message__ref-source">{{ reference.source }}</span>
+                <span v-if="reference.snippet" class="chat-message__ref-snippet">{{ reference.snippet }}</span>
+              </li>
+            </ul>
+            <div v-if="message.status === 'error' && message.meta?.error" class="chat-message__error">
+              {{ message.meta.error }}
+            </div>
+          </article>
         </div>
         <div v-else class="chat-area__examples">
           <h3 class="chat-area__examples-title">示例问题</h3>
@@ -41,6 +82,47 @@
             </button>
           </div>
         </div>
+        <section v-if="attachments.length" class="chat-area__panel">
+          <h4 class="chat-area__panel-title">待发送附件</h4>
+          <ul class="chat-area__attachment-list">
+            <li v-for="task in attachments" :key="task.id" class="chat-area__attachment-item">
+              <div class="chat-area__attachment-icon">
+                <el-icon><Paperclip /></el-icon>
+              </div>
+              <div class="chat-area__attachment-meta">
+                <span class="chat-area__attachment-name">{{ task.attachment?.filename }}</span>
+                <span class="chat-area__attachment-size">{{ formatFileSize(task.attachment?.size ?? 0) }}</span>
+              </div>
+              <el-button link type="danger" @click="emit('remove-attachment', task.id)">
+                <el-icon><Close /></el-icon>
+              </el-button>
+            </li>
+          </ul>
+        </section>
+        <section v-if="uploadingTasks.length" class="chat-area__panel">
+          <h4 class="chat-area__panel-title">上传中</h4>
+          <ul class="chat-area__upload-list">
+            <li v-for="task in uploadingTasks" :key="task.id" class="chat-area__upload-item">
+              <div class="chat-area__upload-meta">
+                <span class="chat-area__upload-name">{{ task.file.name }}</span>
+                <span class="chat-area__upload-size">{{ formatFileSize(task.file.size) }}</span>
+              </div>
+              <el-progress :percentage="task.progress" :stroke-width="4" />
+            </li>
+          </ul>
+        </section>
+        <section v-if="failedTasks.length" class="chat-area__panel chat-area__panel--error">
+          <h4 class="chat-area__panel-title">上传失败</h4>
+          <ul class="chat-area__upload-list">
+            <li v-for="task in failedTasks" :key="task.id" class="chat-area__upload-item">
+              <div class="chat-area__upload-meta">
+                <span class="chat-area__upload-name">{{ task.file.name }}</span>
+                <span class="chat-area__upload-error">{{ task.error ?? '上传失败' }}</span>
+              </div>
+              <el-button link type="danger" @click="emit('remove-attachment', task.id)">移除</el-button>
+            </li>
+          </ul>
+        </section>
       </template>
       <template v-else>
         <div class="chat-area__coming-soon">
@@ -56,21 +138,30 @@
 </template>
 
 <script setup lang="ts">
-import { Menu, Promotion } from '@element-plus/icons-vue'
-import { computed } from 'vue'
+import { Close, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
+import { computed, nextTick, ref, toValue, watch, type MaybeRef } from 'vue'
 
-import type { TabKey } from '@/types'
+import type { ChatMessage, TabKey } from '@/types'
+import type { UploadTask } from '@/composables/useUploader'
+import { formatRelativeTime } from '@/utils/date'
+import { formatFileSize } from '@/utils/file'
 
 const props = defineProps<{
   tab: TabKey
   sessionId?: string | null
   isMobile?: boolean
+  messages?: MaybeRef<ChatMessage[]>
+  uploadTasks?: MaybeRef<UploadTask[]>
+  attachments?: MaybeRef<UploadTask[]>
+  isStreaming?: MaybeRef<boolean>
+  isSending?: MaybeRef<boolean>
 }>()
 
 const emit = defineEmits<{
   (event: 'start-new'): void
   (event: 'use-example', question: string): void
   (event: 'toggle-sidebar'): void
+  (event: 'remove-attachment', taskId: string): void
 }>()
 
 const qaExamples = [
@@ -78,6 +169,14 @@ const qaExamples = [
   '根据制度《差旅管理办法》，出差审批需要哪些材料？',
   '请生成一封回访客户的邮件模板，语气专业友好',
 ]
+
+const messageList = computed(() => toValue(props.messages) ?? [])
+const uploadTaskList = computed(() => toValue(props.uploadTasks) ?? [])
+const attachments = computed(() => toValue(props.attachments) ?? [])
+const uploadingTasks = computed(() =>
+  uploadTaskList.value.filter((task) => task.status === 'pending' || task.status === 'uploading'),
+)
+const failedTasks = computed(() => uploadTaskList.value.filter((task) => task.status === 'error'))
 
 const headerTitle = computed(() => {
   switch (props.tab) {
@@ -133,6 +232,41 @@ const comingSoonDescription = computed(() => {
       return '功能建设中'
   }
 })
+
+const roleLabel = (role: ChatMessage['role']) => {
+  switch (role) {
+    case 'user':
+      return '我'
+    case 'assistant':
+      return '助手'
+    default:
+      return '工具'
+  }
+}
+
+const scrollContainer = ref<HTMLDivElement | null>(null)
+
+const scrollToBottom = () => {
+  const el = scrollContainer.value
+  if (!el) return
+  el.scrollTop = el.scrollHeight
+}
+
+watch(
+  () => messageList.value.length,
+  () => {
+    nextTick(scrollToBottom)
+  },
+)
+
+watch(
+  () => toValue(props.isStreaming),
+  (value) => {
+    if (value) {
+      nextTick(scrollToBottom)
+    }
+  },
+)
 </script>
 
 <style scoped>
@@ -194,93 +328,290 @@ const comingSoonDescription = computed(() => {
 .chat-area__body {
   flex: 1;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.chat-area__conversation {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.chat-message {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--ai-surface-muted);
+  border: 1px solid transparent;
+}
+
+.chat-message--assistant {
+  background: rgba(71, 85, 105, 0.08);
+}
+
+.chat-message.is-streaming {
+  border-color: rgba(59, 130, 246, 0.4);
+}
+
+.chat-message.is-error {
+  border-color: rgba(244, 63, 94, 0.4);
+}
+
+.chat-message__meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__role {
+  font-weight: 600;
+  color: var(--ai-text-secondary);
+}
+
+.chat-message__content {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ai-text-primary);
+  white-space: pre-wrap;
+}
+
+.chat-message__text {
+  margin: 0;
+}
+
+.chat-message__placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ai-text-secondary);
+}
+
+.chat-message__spinner {
+  animation: chat-spin 1s linear infinite;
+}
+
+.chat-message__attachments,
+.chat-message__references {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-message__attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ai-text-secondary);
+}
+
+.chat-message__attachment-name {
+  font-weight: 500;
+}
+
+.chat-message__attachment-size {
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__reference {
+  font-size: 12px;
+  color: var(--ai-text-secondary);
+  border-left: 2px solid rgba(148, 163, 184, 0.4);
+  padding-left: 10px;
+}
+
+.chat-message__ref-source {
+  font-weight: 600;
+}
+
+.chat-message__ref-snippet {
+  display: block;
+  margin-top: 4px;
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__error {
+  font-size: 12px;
+  color: #ef4444;
+}
+
+.chat-area__panel {
+  border: 1px solid var(--ai-border-subtle);
+  border-radius: 12px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chat-area__panel--error {
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.chat-area__panel-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ai-text-secondary);
+}
+
+.chat-area__attachment-list,
+.chat-area__upload-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-area__attachment-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--ai-surface-muted);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+
+.chat-area__attachment-icon {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--ai-primary);
+}
+
+.chat-area__attachment-meta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-area__attachment-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ai-text-primary);
+}
+
+.chat-area__attachment-size {
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.chat-area__upload-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chat-area__upload-meta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-area__upload-name {
+  font-size: 13px;
+  color: var(--ai-text-primary);
+  font-weight: 500;
+}
+
+.chat-area__upload-size {
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.chat-area__upload-error {
+  font-size: 12px;
+  color: #ef4444;
 }
 
 .chat-area__examples {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 520px;
+  gap: 12px;
+  padding: 32px;
+  border: 1px dashed var(--ai-border-muted);
+  border-radius: 16px;
+  text-align: center;
 }
 
 .chat-area__examples-title {
   margin: 0;
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 700;
   color: var(--ai-text-primary);
 }
 
 .chat-area__examples-subtitle {
-  margin: -10px 0 0;
+  margin: 0;
   font-size: 13px;
   color: var(--ai-text-secondary);
 }
 
 .chat-area__examples-list {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
 }
 
 .chat-area__example {
+  border: none;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--ai-primary);
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  border: 1px solid var(--ai-border-muted);
-  background: var(--ai-surface-muted);
-  color: var(--ai-text-primary);
-  font-size: 14px;
-  text-align: left;
   cursor: pointer;
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.chat-area__example:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
 }
 
 .chat-area__example-icon {
-  color: var(--ai-brand-primary);
+  font-size: 20px;
 }
 
 .chat-area__coming-soon {
   display: flex;
-  justify-content: center;
   align-items: center;
-  height: 100%;
+  justify-content: center;
+  padding: 40px 0;
 }
 
 .chat-area__coming-text {
   margin-top: 12px;
-  font-size: 14px;
   color: var(--ai-text-secondary);
 }
 
-.chat-area__history-placeholder {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  height: 100%;
+@keyframes chat-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @media (max-width: 1023px) {
   .chat-area {
-    padding: 20px;
     border-radius: 0;
     box-shadow: none;
-  }
-
-  .chat-area__header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .chat-area__actions {
-    width: 100%;
-    justify-content: flex-start;
+    padding: 20px 16px 16px;
   }
 }
 </style>

@@ -29,7 +29,7 @@ const DEFAULT_ALLOWED_EXTENSIONS = [
   'mp4',
 ]
 
-export const MAX_UPLOAD_FILE_SIZE = 2 * 1024 * 1024 * 1024
+export const MAX_UPLOAD_FILE_SIZE = 50 * 1024 * 1024
 
 export const getFileExtension = (filename: string): string => {
   const idx = filename.lastIndexOf('.')
