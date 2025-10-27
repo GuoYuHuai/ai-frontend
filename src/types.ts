@@ -28,6 +28,13 @@ export interface Attachment {
   url?: string
 }
 
+export type MessageStatus = 'pending' | 'streaming' | 'done' | 'error'
+
+export interface ChatMessage extends Message {
+  status?: MessageStatus
+  references?: ReferenceHit[]
+}
+
 export interface ReferenceHit {
   source: string
   location?: string
@@ -48,7 +55,24 @@ export interface ChatDoneEvent {
   event: 'done'
 }
 
-export type ChatEvent = ChatDeltaEvent | ChatRefEvent | ChatDoneEvent
+export interface ChatErrorEvent {
+  event: 'error'
+  message?: string
+  code?: number
+}
+
+export interface ChatSessionEvent {
+  event: 'session'
+  session_id: string
+  reply_id?: string
+}
+
+export type ChatEvent =
+  | ChatDeltaEvent
+  | ChatRefEvent
+  | ChatDoneEvent
+  | ChatErrorEvent
+  | ChatSessionEvent
 
 export interface TaskEvent {
   event: string

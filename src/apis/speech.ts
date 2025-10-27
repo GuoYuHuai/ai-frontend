@@ -1,6 +1,8 @@
 import type { AxiosResponse } from 'axios'
 
+import { WS_BASE_PATH } from '@/config'
 import { http } from '@/utils/http'
+import { joinUrl } from '@/utils/url'
 
 export interface TranscribeSpeechPayload {
   file: Blob
@@ -38,4 +40,4 @@ export const transcribeSpeech = async (
   return response.data
 }
 
-export const createAsrWebSocketUrl = (): string => '/ai/ws/asr'
+export const createAsrWebSocketUrl = (): string => joinUrl(WS_BASE_PATH, '/asr')

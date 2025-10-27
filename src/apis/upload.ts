@@ -1,60 +1,96 @@
-import type { AxiosRequestConfig, AxiosResponse } from 'axios'
+import type { AxiosResponse } from 'axios'
 
 import { http } from '@/utils/http'
 
 export interface UploadInitPayload {
-  filename: string
-  size: number
-  mime: string
-  checksum?: string
+  file_name: string
+  total_size: number
+  chunk_size: number
+  hash?: string
 }
 
 export interface UploadInitResponse {
-  upload_id: string
+  upload_task_id: string
+  total_chunks: number
+  expire_at: number
 }
 
-export const initUpload = async (
-  payload: UploadInitPayload,
-): Promise<UploadInitResponse> => {
-  const response: AxiosResponse<UploadInitResponse> = await http.post('/upload/init', payload)
+export const initUpload = async (payload: UploadInitPayload): Promise<UploadInitResponse> => {
+  const response: AxiosResponse<UploadInitResponse> = await http.post('/file/upload-init', payload)
   return response.data
 }
 
 export interface UploadChunkPayload {
-  uploadId: string
+  upload_task_id: string
+  chunk_index: number
+  chunk_hash: string
+  chunk_file: Blob
+}
+
+export interface UploadChunkResponse {
+  upload_task_id: string
   index: number
-  chunk: Blob
-  config?: AxiosRequestConfig
+  hash: string
+  size: number
+  is_valid: boolean
 }
 
-export const uploadChunk = async ({
-  uploadId,
-  index,
-  chunk,
-  config,
-}: UploadChunkPayload): Promise<void> => {
-  await http.post('/upload/chunk', chunk, {
-    ...config,
-    params: { upload_id: uploadId, index, ...(config?.params ?? {}) },
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      ...(config?.headers ?? {}),
-    },
+export const uploadChunk = async (payload: UploadChunkPayload): Promise<UploadChunkResponse> => {
+  const formData = new FormData()
+  formData.append('upload_task_id', payload.upload_task_id)
+  formData.append('chunk_index', String(payload.chunk_index))
+  formData.append('chunk_hash', payload.chunk_hash)
+  formData.append('chunk_file', payload.chunk_file)
+
+  const response: AxiosResponse<UploadChunkResponse> = await http.post('/file/upload-chunk', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
   })
+  return response.data
 }
 
-export interface CompleteUploadPayload {
-  upload_id: string
-  total_parts: number
+export interface UploadChunkStatus {
+  index: number
+  hash: string
+  size: number
+  is_valid: boolean
 }
 
-export interface CompleteUploadResponse {
-  file_id: string
+export interface UploadStatusResponse {
+  id: string
+  created_at: number
+  updated_at: number
+  file_name: string
+  file_ext: string
+  total_size: number
+  chunk_size: number
+  total_chunks: number
+  hash: string | null
+  expire_at: number
+  chunk_list: UploadChunkStatus[]
 }
 
-export const completeUpload = async (
-  payload: CompleteUploadPayload,
-): Promise<CompleteUploadResponse> => {
-  const response: AxiosResponse<CompleteUploadResponse> = await http.post('/upload/complete', payload)
+export interface UploadStatusPayload {
+  upload_task_id: string
+}
+
+export const fetchUploadStatus = async (
+  payload: UploadStatusPayload,
+): Promise<UploadStatusResponse> => {
+  const response: AxiosResponse<UploadStatusResponse> = await http.post('/file/upload-status', payload)
+  return response.data
+}
+
+export interface UploadMergePayload {
+  upload_task_id: string
+}
+
+export interface UploadMergeResponse {
+  id: string
+  file_name: string
+  size: number
+}
+
+export const mergeUpload = async (payload: UploadMergePayload): Promise<UploadMergeResponse> => {
+  const response: AxiosResponse<UploadMergeResponse> = await http.post('/file/upload-merge', payload)
   return response.data
 }
