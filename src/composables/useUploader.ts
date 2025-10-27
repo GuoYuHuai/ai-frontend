@@ -1,5 +1,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 
+import { sha256 as createSha256 } from 'js-sha256'
+
 import { initUpload, mergeUpload, uploadChunk } from '@/apis/upload'
 import type { Attachment } from '@/types'
 import { formatFileSize, validateFile, type FileValidationOptions } from '@/utils/file'
@@ -30,15 +32,19 @@ const DEFAULT_RETRY_DELAY = 800
 const generateId = () => `${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`
 
 const computeSha256Hex = async (blob: Blob): Promise<string> => {
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle) {
-    throw new Error('当前环境不支持文件哈希计算')
-  }
   const buffer = await blob.arrayBuffer()
-  const digest = await subtle.digest('SHA-256', buffer)
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
+  const subtle = globalThis.crypto?.subtle
+
+  if (subtle) {
+    const digest = await subtle.digest('SHA-256', buffer)
+    return Array.from(new Uint8Array(digest))
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('')
+  }
+
+  const hash = createSha256.create()
+  hash.update(new Uint8Array(buffer))
+  return hash.hex()
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
