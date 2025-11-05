@@ -94,10 +94,13 @@ export const useUploader = (options: UseUploaderOptions = {}) => {
     task.progress = 0
 
     try {
+      const totalHash = await computeSha256Hex(task.file)
+
       const initResponse = await initUpload({
         file_name: task.file.name,
         total_size: task.file.size,
         chunk_size: chunkSize,
+        hash: totalHash,
       })
 
       const uploadId = initResponse.upload_task_id

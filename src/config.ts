@@ -1,5 +1,7 @@
 const isAbsoluteUrl = (value: string) => /^(?:[a-z][a-z\d+\-.]*:)?\/\//i.test(value)
 
+const DEFAULT_API_BASE_URL = 'http://172.31.11.100:18000'
+
 const normalizeBaseUrl = (value?: string | null) => {
   if (!value) return ''
   const trimmed = value.trim()
@@ -22,10 +24,12 @@ const normalizePathBase = (value?: string | null) => {
   return stripped ? `/${stripped}` : ''
 }
 
-export const API_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL)
+const resolvedApiBase = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL)
+
+export const API_BASE_URL = resolvedApiBase || DEFAULT_API_BASE_URL
 export const SSE_BASE_PATH = normalizePathBase(import.meta.env.VITE_SSE_BASE_PATH)
 export const WS_BASE_PATH = normalizePathBase(import.meta.env.VITE_WS_BASE_PATH)
-export const CHAT_FEATURE_ENABLED = import.meta.env.VITE_ENABLE_CHAT === 'true'
+export const CHAT_FEATURE_ENABLED = import.meta.env.VITE_ENABLE_CHAT !== 'false'
 
 const DEFAULT_WS_PATH = '/ws'
 

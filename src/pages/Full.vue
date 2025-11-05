@@ -13,6 +13,8 @@
             @select="handleSessionSelect"
             @create="handleNewSession"
             @search="handleSearch"
+            @rename="handleRenameSession"
+            @delete="handleDeleteSession"
           />
         </div>
       </aside>
@@ -84,6 +86,8 @@
           @select="handleSessionSelect"
           @create="handleNewSession"
           @search="handleSearch"
+          @rename="handleRenameSession"
+          @delete="handleDeleteSession"
         />
       </div>
     </el-drawer>
@@ -101,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -109,7 +113,7 @@ import ChatArea from '@/components/ChatArea.vue'
 import HistoryList from '@/components/HistoryList.vue'
 import InputBar from '@/components/InputBar.vue'
 import SidebarNav from '@/components/SidebarNav.vue'
-import { createHistory, fetchHistoryDetail, fetchHistoryList } from '@/apis/history'
+import { createHistory, deleteHistory, editHistory, fetchHistoryDetail, fetchHistoryList } from '@/apis/history'
 import { CHAT_FEATURE_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
 import type { HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
@@ -437,6 +441,98 @@ const handleTabChange = (tab: TabKey) => {
 const handleSessionSelect = (targetSessionId: string) => {
   router.push({ path: `/session/${targetSessionId}`, query: { tab: currentTab.value } })
   drawerVisible.value = false
+}
+
+const ensureAuthenticated = () => {
+  if (hasValidToken.value) return true
+  ElMessage.warning('请先兑换 OTT 登录后再执行该操作')
+  ottDialogVisible.value = true
+  return false
+}
+
+const handleRenameSession = async (targetSessionId: string) => {
+  if (!ensureAuthenticated()) return
+  const current = sessionStore.sessions.find((item) => item.session_id === targetSessionId)
+  let promptResult: { value: string } | undefined
+  try {
+    promptResult = await ElMessageBox.prompt('请输入新的会话名称', '重命名会话', {
+      inputValue: current?.title ?? '',
+      inputPlaceholder: '未命名对话',
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      closeOnClickModal: false,
+    })
+  } catch (error) {
+    if (typeof error === 'object' && error && 'action' in error) {
+      return
+    }
+    console.error('[history] failed to open rename prompt', error)
+    ElMessage.error('无法打开重命名弹窗，请稍后重试')
+    return
+  }
+
+  const name = promptResult?.value?.trim()
+  if (!name) {
+    ElMessage.warning('会话名称不能为空')
+    return
+  }
+
+  try {
+    await editHistory({ id: targetSessionId, name })
+    const now = nowIsoString()
+    const updated: SessionItem = {
+      session_id: targetSessionId,
+      title: name,
+      tab: current?.tab ?? 'qa',
+      created: current?.created ?? now,
+      last_active: current?.last_active ?? now,
+      favorite: current?.favorite,
+    }
+    sessionStore.upsertSession(updated)
+    await loadHistoryList()
+    ElMessage.success('会话名称已更新')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '重命名失败，请稍后重试'
+    ElMessage.error(message)
+  }
+}
+
+const handleDeleteSession = async (targetSessionId: string) => {
+  if (!ensureAuthenticated()) return
+  const current = sessionStore.sessions.find((item) => item.session_id === targetSessionId)
+  try {
+    await ElMessageBox.confirm(
+      `确定要删除会话“${current?.title || '未命名对话'}”吗？删除后不可恢复。`,
+      '删除会话',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        closeOnClickModal: false,
+      },
+    )
+  } catch (error) {
+    if (typeof error === 'object' && error && 'action' in error) {
+      return
+    }
+    console.error('[history] failed to open delete confirm', error)
+    ElMessage.error('无法打开删除弹窗，请稍后重试')
+    return
+  }
+
+  try {
+    await deleteHistory({ id_list: [targetSessionId] })
+    sessionStore.removeSession(targetSessionId)
+    if (sessionId.value === targetSessionId) {
+      chat.reset()
+      router.push({ path: '/full', query: { tab: currentTab.value } })
+    }
+    await loadHistoryList()
+    ElMessage.success('会话已删除')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '删除失败，请稍后重试'
+    ElMessage.error(message)
+  }
 }
 
 const clearDraftAndUploads = () => {

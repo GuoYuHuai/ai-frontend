@@ -63,10 +63,24 @@
               <div v-else-if="message.status === 'error'" class="chat-message__placeholder">回复失败</div>
             </div>
             <ul v-if="message.attachments?.length" class="chat-message__attachments">
-              <li v-for="attachment in message.attachments" :key="attachment.file_id" class="chat-message__attachment">
+              <li
+                v-for="attachment in message.attachments"
+                :key="attachment.file_id"
+                class="chat-message__attachment"
+              >
                 <el-icon><Paperclip /></el-icon>
                 <span class="chat-message__attachment-name">{{ attachment.filename }}</span>
                 <span class="chat-message__attachment-size">{{ formatFileSize(attachment.size) }}</span>
+                <el-button
+                  text
+                  type="primary"
+                  size="small"
+                  :loading="downloadingId === attachment.file_id"
+                  @click.stop="downloadAttachment(attachment.file_id, attachment.filename)"
+                >
+                  <el-icon class="chat-message__download-icon"><Download /></el-icon>
+                  下载
+                </el-button>
               </li>
             </ul>
             <ul v-if="message.references?.length" class="chat-message__references">
@@ -156,9 +170,11 @@
 </template>
 
 <script setup lang="ts">
-import { Close, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
+import { Close, Download, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { computed, nextTick, ref, toValue, watch, type MaybeRef } from 'vue'
 
+import { downloadFile } from '@/apis/upload'
 import type { ChatMessage, MessageContentSegment, TabKey } from '@/types'
 import type { UploadTask } from '@/composables/useUploader'
 import { formatRelativeTime } from '@/utils/date'
@@ -198,6 +214,33 @@ const uploadingTasks = computed(() =>
   uploadTaskList.value.filter((task) => task.status === 'pending' || task.status === 'uploading'),
 )
 const failedTasks = computed(() => uploadTaskList.value.filter((task) => task.status === 'error'))
+
+const downloadingId = ref<string | null>(null)
+
+const triggerDownload = (blob: Blob, filename: string) => {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+const downloadAttachment = async (fileId: string, filename: string) => {
+  if (!fileId) return
+  if (downloadingId.value) return
+  downloadingId.value = fileId
+  try {
+    const blob = await downloadFile(fileId)
+    triggerDownload(blob, filename || '附件')
+  } catch (error) {
+    console.error('[chat] download attachment failed', error)
+    const message = error instanceof Error ? error.message : '下载失败，请稍后再试'
+    ElMessage.error(message)
+  } finally {
+    downloadingId.value = null
+  }
+}
 
 const segmentClass = (segment: MessageContentSegment) => ({
   'chat-message__text--process': segment.type === 'process',
@@ -453,11 +496,19 @@ watch(
 }
 
 .chat-message__attachment {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
   color: var(--ai-text-secondary);
+}
+
+.chat-message__attachment :deep(.el-button) {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
 }
 
 .chat-message__attachment-name {

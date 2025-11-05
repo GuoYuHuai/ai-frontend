@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 
-import { fetchCurrentUser, redeemOtt, type RedeemOttResponse } from '@/apis/auth'
+import { redeemOtt, type RedeemOttResponse } from '@/apis/auth'
 import type { UserProfile } from '@/types'
 import { useUserStore } from '@/store/userStore'
 
@@ -24,26 +24,6 @@ export const useAuth = () => {
   const userStore = useUserStore()
   const loading = ref(false)
   const error = ref<string | null>(null)
-
-  const setProfile = (profile: UserProfile | null) => {
-    userStore.setProfile(profile)
-  }
-
-  const refreshUser = async (): Promise<UserProfile> => {
-    loading.value = true
-    error.value = null
-    try {
-      const profile = await fetchCurrentUser()
-      setProfile(profile)
-      return profile
-    } catch (err) {
-      setProfile(null)
-      error.value = extractMessage(err)
-      throw err
-    } finally {
-      loading.value = false
-    }
-  }
 
   const loginWithOtt = async (ott: string): Promise<UserProfile> => {
     loading.value = true
@@ -71,7 +51,6 @@ export const useAuth = () => {
     loading,
     error,
     loginWithOtt,
-    refreshUser,
     logout,
   }
 }
