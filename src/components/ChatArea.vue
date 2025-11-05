@@ -27,8 +27,8 @@
           class="chat-area__notice"
           type="info"
           show-icon
-          title="对话接口尚未上线"
-          description="当前仅支持调试附件上传能力，发送提问将在后端接口就绪后开放。"
+          title="聊天功能已禁用"
+          description="管理员暂未开放实时对话接口，可继续使用附件上传与历史浏览功能。"
         />
         <div v-if="messageList.length" class="chat-area__conversation">
           <article
@@ -45,7 +45,17 @@
               <span class="chat-message__time">{{ formatRelativeTime(message.created) }}</span>
             </div>
             <div class="chat-message__content">
-              <p v-if="message.content" class="chat-message__text">{{ message.content }}</p>
+              <template v-if="message.segments?.length">
+                <p
+                  v-for="(segment, index) in message.segments"
+                  :key="`${message.id}-segment-${index}`"
+                  class="chat-message__text"
+                  :class="segmentClass(segment)"
+                >
+                  {{ segment.content }}
+                </p>
+              </template>
+              <p v-else-if="message.content" class="chat-message__text">{{ message.content }}</p>
               <div v-else-if="message.status === 'streaming'" class="chat-message__placeholder">
                 <el-icon class="chat-message__spinner"><Loading /></el-icon>
                 <span>正在生成回复…</span>
@@ -149,7 +159,7 @@
 import { Close, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
 import { computed, nextTick, ref, toValue, watch, type MaybeRef } from 'vue'
 
-import type { ChatMessage, TabKey } from '@/types'
+import type { ChatMessage, MessageContentSegment, TabKey } from '@/types'
 import type { UploadTask } from '@/composables/useUploader'
 import { formatRelativeTime } from '@/utils/date'
 import { formatFileSize } from '@/utils/file'
@@ -188,6 +198,11 @@ const uploadingTasks = computed(() =>
   uploadTaskList.value.filter((task) => task.status === 'pending' || task.status === 'uploading'),
 )
 const failedTasks = computed(() => uploadTaskList.value.filter((task) => task.status === 'error'))
+
+const segmentClass = (segment: MessageContentSegment) => ({
+  'chat-message__text--process': segment.type === 'process',
+  'chat-message__text--think': segment.type === 'think',
+})
 
 const headerTitle = computed(() => {
   switch (props.tab) {
@@ -398,6 +413,22 @@ watch(
 
 .chat-message__text {
   margin: 0;
+}
+
+.chat-message__text + .chat-message__text {
+  margin-top: 6px;
+}
+
+.chat-message__text--process {
+  color: var(--ai-text-secondary);
+}
+
+.chat-message__text--think {
+  color: var(--ai-text-secondary);
+  font-style: italic;
+  background: rgba(59, 130, 246, 0.12);
+  border-radius: 8px;
+  padding: 6px 8px;
 }
 
 .chat-message__placeholder {

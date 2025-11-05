@@ -2,6 +2,14 @@ export type Role = 'user' | 'assistant' | 'tool'
 
 export type TabKey = 'qa' | 'write' | 'kb' | 'data' | 'meeting' | 'vision'
 
+export interface HistorySummary {
+  id: string
+  name: string
+  created_at: string
+  updated_at: string
+  message_count?: number
+}
+
 export interface SessionItem {
   session_id: string
   title?: string
@@ -11,21 +19,27 @@ export interface SessionItem {
   last_active: string
 }
 
+export interface Attachment {
+  file_id: string
+  filename: string
+  mime?: string
+  size: number
+  url?: string
+}
+
+export interface MessageContentSegment {
+  type: 'text' | 'process' | 'think'
+  content: string
+}
+
 export interface Message {
   id: string
   role: Role
   content: string
   created: string
   attachments?: Attachment[]
+  segments?: MessageContentSegment[]
   meta?: Record<string, unknown>
-}
-
-export interface Attachment {
-  file_id: string
-  filename: string
-  mime: string
-  size: number
-  url?: string
 }
 
 export type MessageStatus = 'pending' | 'streaming' | 'done' | 'error'
@@ -94,4 +108,21 @@ export interface UserProfile {
 export interface PaginatedResponse<T> {
   items: T[]
   next_cursor?: string | null
+}
+
+export interface HistoryMessagePayload {
+  id: string
+  role: 'user' | 'assistant'
+  content: string | MessageContentSegment[]
+  created_at: string
+  final_file_list?: Attachment[]
+}
+
+export interface HistoryDetail {
+  id: string
+  name: string
+  messages: HistoryMessagePayload[]
+  final_file_list?: Attachment[]
+  created_at?: string
+  updated_at?: string
 }
