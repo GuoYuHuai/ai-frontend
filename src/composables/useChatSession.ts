@@ -1,167 +1,390 @@
 import { ElMessage } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 
-import { createChatSocketUrl, parseChatEvent, sendChatMessage } from '@/apis/chat'
-import { CHAT_FEATURE_ENABLED } from '@/config'
-import type { Attachment, ChatEvent, ChatMessage } from '@/types'
+import { CHAT_FEATURE_ENABLED, resolveWsUrl } from '@/config'
+import type {
+  Attachment,
+  ChatMessage,
+  HistoryDetail,
+  HistoryMessagePayload,
+  MessageContentSegment,
+} from '@/types'
+import { useUserStore } from '@/store/userStore'
 import { useWS } from '@/composables/useWS'
 
 const generateId = () => `${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`
 
+const nowISO = () => new Date().toISOString()
+
+const normalizeSegmentType = (value: unknown): MessageContentSegment['type'] => {
+  if (value === 'process' || value === 'think') return value
+  return 'text'
+}
+
+const normalizeSegments = (
+  content: HistoryMessagePayload['content'],
+): MessageContentSegment[] => {
+  if (!content) return []
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => {
+        if (typeof item !== 'object' || !item) return null
+        const rawContent = 'content' in item ? (item as { content?: unknown }).content : null
+        if (typeof rawContent !== 'string') return null
+        const rawType = 'type' in item ? (item as { type?: unknown }).type : 'text'
+        return {
+          type: normalizeSegmentType(rawType),
+          content: rawContent,
+        }
+      })
+      .filter((item): item is MessageContentSegment => Boolean(item))
+  }
+  if (typeof content === 'string') {
+    return [{ type: 'text', content }]
+  }
+  return []
+}
+
+const flattenSegments = (segments: MessageContentSegment[]): string =>
+  segments.map((segment) => segment.content).join('')
+
+const normalizeAttachment = (value: unknown): Attachment | null => {
+  if (!value || typeof value !== 'object') return null
+  const source = value as Record<string, unknown>
+  const fileId =
+    (typeof source.file_id === 'string' && source.file_id) ||
+    (typeof source.id === 'string' && source.id) ||
+    null
+  const filename =
+    (typeof source.filename === 'string' && source.filename) ||
+    (typeof source.file_name === 'string' && source.file_name) ||
+    null
+  const sizeValue = source.size ?? source.file_size
+  const size = typeof sizeValue === 'number' && Number.isFinite(sizeValue) ? sizeValue : 0
+  const mime = typeof source.mime === 'string' ? source.mime : undefined
+  if (!fileId || !filename) return null
+  return {
+    file_id: fileId,
+    filename,
+    size,
+    mime,
+  }
+}
+
+const transformHistoryMessage = (record: HistoryMessagePayload): ChatMessage => {
+  const segments = normalizeSegments(record.content)
+  const attachments = Array.isArray(record.final_file_list)
+    ? record.final_file_list
+        .map(normalizeAttachment)
+        .filter((item): item is Attachment => Boolean(item))
+    : []
+
+  return {
+    id: record.id || generateId(),
+    role: record.role,
+    content: flattenSegments(segments),
+    segments,
+    created: record.created_at ?? nowISO(),
+    attachments,
+    status: 'done',
+  }
+}
+
+const mergeSegments = (target: ChatMessage, incoming: MessageContentSegment[]) => {
+  if (!incoming.length) return
+  target.segments = target.segments ?? []
+
+  incoming.forEach((segment) => {
+    if (!segment.content) return
+    const last = target.segments![target.segments!.length - 1]
+    if (last && last.type === segment.type) {
+      last.content += segment.content
+    } else {
+      target.segments!.push({ ...segment })
+    }
+  })
+
+  target.content = flattenSegments(target.segments!)
+}
+
 interface SendMessagePayload {
   content: string
   attachments?: Attachment[]
-  sessionId?: string | null
-  options?: Record<string, unknown>
+  historyId?: string | null
+  enableThinking?: boolean
 }
 
-type ExtendedChatEvent = ChatEvent & {
-  session_id?: string
-  reply_id?: string
+interface ChatAgentAnswerSegment {
+  type?: string
+  content?: string
+}
+
+interface ChatAgentStreamData {
+  history_id?: string
+  chat_id?: string
+  time?: number
+  stream_finished?: boolean
+  answer?: ChatAgentAnswerSegment[]
   message?: string
 }
 
-const nowISO = () => new Date().toISOString()
+interface ChatAgentEnvelope {
+  code?: number
+  action?: string
+  message?: string
+  data?: ChatAgentStreamData
+}
+
+const CHAT_SUCCESS_CODE = 2000
+const WS_HEARTBEAT = JSON.stringify({ action: 'ping', data: null })
 
 export const useChatSession = () => {
-  const sessionId = ref<string | null>(null)
+  const historyId = ref<string | null>(null)
   const messages = ref<ChatMessage[]>([])
   const sending = ref(false)
   const streaming = ref(false)
   const error = ref<string | null>(null)
   const activeAssistantId = ref<string | null>(null)
-  const streamUrl = ref<string | null>(null)
+  const activeChatId = ref<string | null>(null)
 
-  const stopStream = () => {
-    streamUrl.value = null
-  }
+  const userStore = useUserStore()
+  const token = computed(() => userStore.token)
 
-  const findMessage = (id: string | null) =>
-    id ? messages.value.find((item) => item.id === id) ?? null : null
+  const wsUrl = ref<string | null>(typeof window !== 'undefined' ? resolveWsUrl() : null)
 
-  const applyEvent = (payload: ExtendedChatEvent) => {
-    if (payload.session_id && typeof payload.session_id === 'string') {
-      sessionId.value = payload.session_id
+  const handleStreamPayload = (payload: ChatAgentStreamData) => {
+    if (payload.history_id && typeof payload.history_id === 'string') {
+      historyId.value = payload.history_id
     }
-    const target = findMessage(activeAssistantId.value)
+    if (!payload.chat_id) return
+
+    const target = messages.value.find(
+      (item) => item.role === 'assistant' && item.meta?.chatId === payload.chat_id,
+    )
     if (!target) return
 
-    switch (payload.event) {
-      case 'delta':
-        target.content += payload.text ?? ''
-        target.status = 'streaming'
-        break
-      case 'reference':
-        target.references = [...(target.references ?? []), payload.ref]
-        break
-      case 'done':
-        target.status = 'done'
-        streaming.value = false
-        stopStream()
-        break
-      case 'error': {
-        target.status = 'error'
-        if (payload.message) {
-          target.meta = { ...(target.meta ?? {}), error: payload.message }
-          ElMessage.error(payload.message)
-        }
-        streaming.value = false
-        stopStream()
-        break
-      }
-      case 'session':
-        // session event is handled at the top via session_id
-        break
-      default:
-        break
+    const segments = Array.isArray(payload.answer)
+      ? payload.answer
+          .map((item) => {
+            if (!item || typeof item !== 'object') return null
+            if (typeof item.content !== 'string') return null
+            return {
+              type: normalizeSegmentType(item.type),
+              content: item.content,
+            }
+          })
+          .filter((item): item is MessageContentSegment => Boolean(item))
+      : []
+
+    if (segments.length) {
+      mergeSegments(target, segments)
+      target.status = 'streaming'
+    }
+
+    if (payload.stream_finished) {
+      target.status = 'done'
+      streaming.value = false
+      activeAssistantId.value = null
+      activeChatId.value = null
+    } else {
+      streaming.value = true
     }
   }
 
-  const { status: streamStatus, close: closeStream } = useWS(
-    streamUrl,
+  const handleSocketMessage = (event: MessageEvent<unknown>) => {
+    if (typeof event.data !== 'string') return
+    try {
+      const envelope = JSON.parse(event.data) as ChatAgentEnvelope
+      if (!envelope || envelope.action !== 'chat_agent') return
+      if (envelope.code && envelope.code !== CHAT_SUCCESS_CODE) {
+        const target = activeAssistantId.value
+          ? messages.value.find((item) => item.id === activeAssistantId.value)
+          : null
+        const reason = envelope.message || envelope.data?.message || '对话发生错误'
+        if (target) {
+          target.status = 'error'
+          target.meta = { ...(target.meta ?? {}), error: reason }
+        }
+        streaming.value = false
+        error.value = reason
+        if (reason) {
+          ElMessage.error(reason)
+        }
+        return
+      }
+      if (envelope.data) {
+        handleStreamPayload(envelope.data)
+      }
+    } catch (err) {
+      console.warn('[chat] failed to parse ws message', err)
+    }
+  }
+
+  const { status: socketStatus, send: socketSend, reconnect, close } = useWS(
+    wsUrl,
     {
-      onMessage: (event) => {
-        if (typeof event.data !== 'string') return
-        const payload = parseChatEvent(event.data) as ExtendedChatEvent | null
-        if (!payload) return
-        applyEvent(payload)
+      onMessage: handleSocketMessage,
+      onOpen: () => {
+        streaming.value = false
+      },
+      onError: () => {
+        if (streaming.value) {
+          streaming.value = false
+          const target = activeAssistantId.value
+            ? messages.value.find((item) => item.id === activeAssistantId.value)
+            : null
+          if (target && target.status !== 'done') {
+            target.status = 'error'
+          }
+        }
       },
       onClose: () => {
         if (streaming.value) {
           streaming.value = false
-          const target = findMessage(activeAssistantId.value)
+          const target = activeAssistantId.value
+            ? messages.value.find((item) => item.id === activeAssistantId.value)
+            : null
           if (target && target.status === 'streaming') {
             target.status = 'done'
           }
         }
       },
-      onError: () => {
-        streaming.value = false
-        const target = findMessage(activeAssistantId.value)
-        if (target && target.status !== 'done') {
-          target.status = 'error'
-        }
-      },
     },
     {
       immediate: false,
-      autoReconnect: false,
-      heartbeatInterval: 30000,
+      autoReconnect: true,
+      heartbeatInterval: 20000,
+      heartbeatMessage: WS_HEARTBEAT,
+      bearerToken: token,
     },
   )
 
-  watch(streamStatus, (value) => {
-    if (value === 'open') {
-      streaming.value = true
+  const ensureSocketReady = async (): Promise<void> => {
+    if (!CHAT_FEATURE_ENABLED) {
+      throw new Error('对话功能暂未开启')
     }
-  })
+    if (!token.value) {
+      throw new Error('请先登录后再进行对话')
+    }
+    wsUrl.value = typeof window !== 'undefined' ? resolveWsUrl() : null
+    if (socketStatus.value === 'open') return
+    reconnect()
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      let stopWatch: () => void = () => {}
 
-  const setSessionId = (id: string | null, options: { reset?: boolean } = {}) => {
-    const changed = sessionId.value !== id
-    sessionId.value = id
-    const shouldReset = options.reset ?? changed
-    if (shouldReset) {
-      messages.value = []
-      activeAssistantId.value = null
-      error.value = null
-    }
+      const cleanup = () => {
+        if (settled) return
+        settled = true
+        stopWatch()
+        clearTimeout(timer)
+      }
+
+      const timer = setTimeout(() => {
+        cleanup()
+        reject(new Error('连接服务超时，请稍后重试'))
+      }, 8000)
+
+      stopWatch = watch(
+        socketStatus,
+        (status) => {
+          if (status === 'open') {
+            cleanup()
+            resolve()
+          } else if (status === 'error') {
+            cleanup()
+            reject(new Error('连接服务失败，请稍后重试'))
+          }
+        },
+        { immediate: true },
+      )
+    })
   }
 
+  watch(
+    token,
+    (value) => {
+      if (value) {
+        wsUrl.value = typeof window !== 'undefined' ? resolveWsUrl() : null
+        reconnect()
+      } else {
+        close()
+      }
+    },
+    { immediate: true },
+  )
+
   const reset = () => {
-    sessionId.value = null
+    historyId.value = null
     messages.value = []
+    sending.value = false
+    streaming.value = false
+    error.value = null
     activeAssistantId.value = null
+    activeChatId.value = null
+  }
+
+  const setHistoryFromDetail = (detail: HistoryDetail | null) => {
+    if (!detail) {
+      reset()
+      return
+    }
+    historyId.value = detail.id
+    messages.value = Array.isArray(detail.messages)
+      ? detail.messages.map(transformHistoryMessage)
+      : []
     streaming.value = false
     sending.value = false
     error.value = null
-    stopStream()
+    activeAssistantId.value = null
+    activeChatId.value = null
+  }
+
+  const setHistoryId = (id: string | null, options: { reset?: boolean } = {}) => {
+    const changed = historyId.value !== id
+    historyId.value = id
+    if (options.reset ?? changed) {
+      messages.value = []
+      streaming.value = false
+      sending.value = false
+      error.value = null
+      activeAssistantId.value = null
+      activeChatId.value = null
+    }
   }
 
   const sendMessage = async ({
     content,
     attachments,
-    sessionId: overrideSessionId,
-    options,
+    historyId: overrideHistoryId,
+    enableThinking,
   }: SendMessagePayload) => {
-  if (!content.trim()) {
-    throw new Error('请输入内容')
-  }
-  if (sending.value || streaming.value) {
-    throw new Error('正在处理上一条消息，请稍候')
-  }
-  if (!CHAT_FEATURE_ENABLED) {
-    throw new Error('对话功能尚未接入后端接口，当前仅支持附件上传测试')
-  }
+    const text = content.trim()
+    if (!text) {
+      throw new Error('请输入内容')
+    }
+    if (sending.value || streaming.value) {
+      throw new Error('正在处理上一条消息，请稍候')
+    }
+    if (!CHAT_FEATURE_ENABLED) {
+      throw new Error('对话功能暂未开启')
+    }
 
-  sending.value = true
-  error.value = null
+    const targetHistoryId = overrideHistoryId ?? historyId.value
+    if (!targetHistoryId) {
+      throw new Error('请先创建对话历史后再发送消息')
+    }
+
+    sending.value = true
+    error.value = null
 
     const userMessage: ChatMessage = {
       id: generateId(),
       role: 'user',
-      content,
+      content: text,
       created: nowISO(),
       attachments,
+      segments: [{ type: 'text', content: text }],
       status: 'done',
     }
     messages.value.push(userMessage)
@@ -172,55 +395,62 @@ export const useChatSession = () => {
       content: '',
       created: nowISO(),
       status: 'pending',
-      references: [],
+      segments: [],
+      meta: {},
     }
     messages.value.push(assistantMessage)
     activeAssistantId.value = assistantMessage.id
 
+    const chatId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : generateId()
+    assistantMessage.meta = { ...(assistantMessage.meta ?? {}), chatId }
+    activeChatId.value = chatId
+
+    const fileIds = attachments?.map((item) => item.file_id).filter(Boolean) ?? []
+
     try {
-      const attachmentIds = attachments?.map((item) => item.file_id) ?? []
-      stopStream()
-      const response = await sendChatMessage({
-        message: content,
-        session_id: overrideSessionId ?? sessionId.value ?? undefined,
-        attachments: attachmentIds.length ? attachmentIds : undefined,
-        options,
-      })
-      sessionId.value = response.session_id
+      await ensureSocketReady()
+      const payload = {
+        action: 'chat_agent',
+        data: {
+          history_id: targetHistoryId,
+          chat_id: chatId,
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'text', content: text }],
+            },
+          ],
+          final_file_id_list: fileIds,
+          enable_thinking: Boolean(enableThinking),
+        },
+      }
+      socketSend(JSON.stringify(payload))
       assistantMessage.status = 'streaming'
-      streamUrl.value = createChatSocketUrl(response.session_id, response.reply_id)
-      return response
+      streaming.value = true
+      historyId.value = targetHistoryId
     } catch (err) {
       const message = err instanceof Error ? err.message : '发送失败'
       assistantMessage.status = 'error'
       assistantMessage.meta = { ...(assistantMessage.meta ?? {}), error: message }
       error.value = message
-      ElMessage.error(message)
+      activeAssistantId.value = null
+      activeChatId.value = null
       throw err
     } finally {
       sending.value = false
     }
   }
 
-  const cancelStream = () => {
-    stopStream()
-    closeStream()
-    streaming.value = false
-    const target = findMessage(activeAssistantId.value)
-    if (target && target.status === 'streaming') {
-      target.status = 'done'
-    }
-  }
-
   return {
-    sessionId,
+    historyId,
+    sessionId: computed(() => historyId.value),
     messages,
     sending,
-    streaming: computed(() => streaming.value || streamStatus.value === 'open'),
+    streaming,
     error,
-    sendMessage,
-    setSessionId,
     reset,
-    cancelStream,
+    setHistoryFromDetail,
+    setHistoryId,
+    sendMessage,
   }
 }
