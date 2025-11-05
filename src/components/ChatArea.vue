@@ -114,6 +114,45 @@
             </button>
           </div>
         </div>
+        <section v-if="historyAttachments.length" class="chat-area__panel">
+          <h4 class="chat-area__panel-title">会话附件</h4>
+          <ul class="chat-area__history-attachments">
+            <li
+              v-for="attachment in historyAttachments"
+              :key="attachment.file_id"
+              class="chat-area__history-attachment"
+            >
+              <div class="chat-area__history-attachment-info">
+                <el-icon class="chat-area__history-attachment-icon"><Paperclip /></el-icon>
+                <div class="chat-area__history-attachment-text">
+                  <span class="chat-area__history-attachment-name">{{ attachment.filename }}</span>
+                  <span class="chat-area__history-attachment-size">{{ formatFileSize(attachment.size) }}</span>
+                </div>
+              </div>
+              <div class="chat-area__history-attachment-actions">
+                <el-button
+                  text
+                  type="primary"
+                  size="small"
+                  :loading="downloadingId === attachment.file_id"
+                  @click.stop="downloadAttachment(attachment.file_id, attachment.filename)"
+                >
+                  <el-icon class="chat-area__download-icon"><Download /></el-icon>
+                  下载
+                </el-button>
+                <el-button text size="small" @click.stop="emit('view-attachment', attachment)">详情</el-button>
+                <el-button
+                  text
+                  size="small"
+                  type="danger"
+                  @click.stop="emit('delete-attachment', attachment)"
+                >
+                  删除
+                </el-button>
+              </div>
+            </li>
+          </ul>
+        </section>
         <section v-if="attachments.length" class="chat-area__panel">
           <h4 class="chat-area__panel-title">待发送附件</h4>
           <ul class="chat-area__attachment-list">
@@ -175,7 +214,7 @@ import { ElMessage } from 'element-plus'
 import { computed, nextTick, ref, toValue, watch, type MaybeRef } from 'vue'
 
 import { downloadFile } from '@/apis/upload'
-import type { ChatMessage, MessageContentSegment, TabKey } from '@/types'
+import type { Attachment, ChatMessage, MessageContentSegment, TabKey } from '@/types'
 import type { UploadTask } from '@/composables/useUploader'
 import { formatRelativeTime } from '@/utils/date'
 import { formatFileSize } from '@/utils/file'
@@ -187,6 +226,7 @@ const props = defineProps<{
   messages?: MaybeRef<ChatMessage[]>
   uploadTasks?: MaybeRef<UploadTask[]>
   attachments?: MaybeRef<UploadTask[]>
+  historyFiles?: MaybeRef<Attachment[]>
   isStreaming?: MaybeRef<boolean>
   isSending?: MaybeRef<boolean>
   chatEnabled?: boolean
@@ -197,6 +237,8 @@ const emit = defineEmits<{
   (event: 'use-example', question: string): void
   (event: 'toggle-sidebar'): void
   (event: 'remove-attachment', taskId: string): void
+  (event: 'view-attachment', attachment: Attachment): void
+  (event: 'delete-attachment', attachment: Attachment): void
 }>()
 
 const qaExamples = [
@@ -210,6 +252,7 @@ const chatEnabled = computed(() => props.chatEnabled ?? true)
 const messageList = computed(() => toValue(props.messages) ?? [])
 const uploadTaskList = computed(() => toValue(props.uploadTasks) ?? [])
 const attachments = computed(() => toValue(props.attachments) ?? [])
+const historyAttachments = computed(() => toValue(props.historyFiles) ?? [])
 const uploadingTasks = computed(() =>
   uploadTaskList.value.filter((task) => task.status === 'pending' || task.status === 'uploading'),
 )
@@ -559,6 +602,64 @@ watch(
   font-size: 13px;
   font-weight: 600;
   color: var(--ai-text-secondary);
+}
+
+.chat-area__history-attachments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-area__history-attachment {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ai-border-muted);
+  background: var(--ai-surface-muted);
+}
+
+.chat-area__history-attachment-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chat-area__history-attachment-icon {
+  color: var(--ai-primary);
+}
+
+.chat-area__history-attachment-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-area__history-attachment-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ai-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-area__history-attachment-size {
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.chat-area__history-attachment-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .chat-area__attachment-list,

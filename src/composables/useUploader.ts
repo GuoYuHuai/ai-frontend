@@ -2,7 +2,7 @@ import { computed, reactive, ref, watch } from 'vue'
 
 import { sha256 as createSha256 } from 'js-sha256'
 
-import { initUpload, mergeUpload, uploadChunk } from '@/apis/upload'
+import { fetchUploadStatus, initUpload, mergeUpload, uploadChunk } from '@/apis/upload'
 import type { Attachment } from '@/types'
 import { formatFileSize, validateFile, type FileValidationOptions } from '@/utils/file'
 
@@ -136,6 +136,17 @@ export const useUploader = (options: UseUploaderOptions = {}) => {
         }
 
         task.progress = Math.round((index / totalParts) * 100)
+
+        try {
+          const status = await fetchUploadStatus({ upload_task_id: uploadId })
+          if (status?.total_chunks && Array.isArray(status.chunk_list)) {
+            const validChunks = status.chunk_list.filter((chunk) => chunk.is_valid).length
+            const serverProgress = Math.round((validChunks / status.total_chunks) * 100)
+            task.progress = Math.max(task.progress, serverProgress)
+          }
+        } catch (statusError) {
+          console.warn('[uploader] failed to fetch upload status', statusError)
+        }
       }
 
       const merged = await mergeUpload({

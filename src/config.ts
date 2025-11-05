@@ -26,7 +26,7 @@ const normalizePathBase = (value?: string | null) => {
 
 const resolvedApiBase = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL)
 
-export const API_BASE_URL = resolvedApiBase || DEFAULT_API_BASE_URL
+export const API_BASE_URL = resolvedApiBase
 export const SSE_BASE_PATH = normalizePathBase(import.meta.env.VITE_SSE_BASE_PATH)
 export const WS_BASE_PATH = normalizePathBase(import.meta.env.VITE_WS_BASE_PATH)
 export const CHAT_FEATURE_ENABLED = import.meta.env.VITE_ENABLE_CHAT !== 'false'
