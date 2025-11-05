@@ -94,3 +94,32 @@ export const mergeUpload = async (payload: UploadMergePayload): Promise<UploadMe
   const response: AxiosResponse<UploadMergeResponse> = await http.post('/file/upload-merge', payload)
   return response.data
 }
+
+export interface FileDetailPayload {
+  id: string
+}
+
+export interface FileDetailResponse {
+  id: string
+  file_name: string
+  size: number
+  file_ext?: string
+  hash?: string | null
+  created_at?: string
+  mime_type?: string
+}
+
+export const fetchFileDetail = async (
+  payload: FileDetailPayload,
+): Promise<FileDetailResponse> => {
+  const response: AxiosResponse<FileDetailResponse> = await http.post('/file/get-detail', payload)
+  return response.data
+}
+
+export interface FileDeletePayload {
+  final_file_id_list: string[]
+}
+
+export const deleteFiles = async (payload: FileDeletePayload): Promise<void> => {
+  await http.post('/file/delete', payload)
+}

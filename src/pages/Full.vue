@@ -109,9 +109,10 @@ import ChatArea from '@/components/ChatArea.vue'
 import HistoryList from '@/components/HistoryList.vue'
 import InputBar from '@/components/InputBar.vue'
 import SidebarNav from '@/components/SidebarNav.vue'
+import { createHistory, fetchHistoryDetail, fetchHistoryList } from '@/apis/history'
 import { CHAT_FEATURE_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
-import type { TabKey } from '@/types'
+import type { HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
 import { useChatSession } from '@/composables/useChatSession'
 import { useUploader } from '@/composables/useUploader'
 import type { UploadTask } from '@/composables/useUploader'
@@ -134,8 +135,129 @@ const ottDialogVisible = ref(false)
 const ottValue = ref('')
 const redeemingOtt = ref(false)
 
+const nowIsoString = () => new Date().toISOString()
+
+interface HistoryLike {
+  id: string
+  name?: string
+  created_at?: string
+  updated_at?: string
+}
+
+const mapHistoryToSession = (item: HistoryLike): SessionItem => {
+  const created = item.created_at ?? nowIsoString()
+  const updated = item.updated_at ?? created
+  return {
+    session_id: item.id,
+    title: item.name && item.name.trim() ? item.name : '未命名对话',
+    tab: 'qa',
+    created,
+    last_active: updated,
+  }
+}
+
+const historiesInitialized = ref(false)
+const historyDetailLoading = ref(false)
+const latestHistoryDetailId = ref<string | null>(null)
+
 const TABS: TabKey[] = ['qa', 'write', 'kb', 'data', 'meeting', 'vision']
 const DEFAULT_TAB: TabKey = 'qa'
+
+const loadHistoryList = async () => {
+  if (!hasValidToken.value) return
+  sessionStore.setLoading(true)
+  try {
+    const response = await fetchHistoryList({ page: 1, page_size: 100 })
+    const list = Array.isArray(response.items) ? response.items : []
+    const mapped: SessionItem[] = list
+      .filter((item): item is HistorySummary => Boolean(item && typeof item.id === 'string'))
+      .map((item) =>
+        mapHistoryToSession({
+          id: item.id,
+          name: item.name,
+          created_at: item.created_at,
+          updated_at: item.updated_at,
+        }),
+      )
+    sessionStore.setSessions(mapped)
+    if (typeof response.total === 'number') {
+      sessionStore.setHasMore(mapped.length < response.total)
+    } else {
+      sessionStore.setHasMore(false)
+    }
+    historiesInitialized.value = true
+  } catch (error) {
+    console.error('[history] failed to load list', error)
+  } finally {
+    sessionStore.setLoading(false)
+  }
+}
+
+const loadHistoryDetail = async (id: string) => {
+  if (!hasValidToken.value) return
+  latestHistoryDetailId.value = id
+  historyDetailLoading.value = true
+  try {
+    const detail: HistoryDetail = await fetchHistoryDetail({ id })
+    if (latestHistoryDetailId.value !== id) return
+    chat.setHistoryFromDetail(detail)
+    sessionStore.upsertSession(
+      mapHistoryToSession({
+        id: detail.id,
+        name: detail.name,
+        created_at: detail.created_at,
+        updated_at: detail.updated_at,
+      }),
+    )
+  } catch (error) {
+    if (latestHistoryDetailId.value !== id) return
+    console.error('[history] failed to load detail', error)
+    chat.setHistoryId(id, { reset: true })
+  } finally {
+    if (latestHistoryDetailId.value === id) {
+      historyDetailLoading.value = false
+    }
+  }
+}
+
+const createAndActivateHistory = async (): Promise<string | null> => {
+  if (!hasValidToken.value) {
+    ElMessage.warning('请先兑换 OTT 登录后再创建会话')
+    ottDialogVisible.value = true
+    return null
+  }
+  try {
+    const created = await createHistory()
+    if (!created?.id) {
+      throw new Error('未获取到会话ID')
+    }
+    const summary = mapHistoryToSession({
+      id: created.id,
+      name: created.name,
+      created_at: created.created_at,
+      updated_at: created.updated_at,
+    })
+    sessionStore.upsertSession(summary)
+    chat.setHistoryId(created.id, { reset: true })
+    historiesInitialized.value = true
+    return created.id
+  } catch (error) {
+    console.error('[history] failed to create', error)
+    ElMessage.error('创建对话失败，请稍后重试')
+    return null
+  }
+}
+
+const ensureActiveHistory = async (): Promise<string | null> => {
+  if (sessionId.value) {
+    return sessionId.value
+  }
+  const createdId = await createAndActivateHistory()
+  if (createdId) {
+    router.push({ path: `/session/${createdId}`, query: { tab: currentTab.value } })
+  }
+  return createdId
+}
 
 const ensureValidTab = () => {
   const raw = route.query.tab
@@ -181,15 +303,21 @@ watch(
   sessionId,
   (id, previous) => {
     sessionStore.setCurrentSession(id)
-    if (id !== previous) {
-      chat.setSessionId(id, { reset: true })
+    if (!id) {
+      latestHistoryDetailId.value = null
+      chat.setHistoryId(null, { reset: true })
+      return
     }
+    if (id !== previous) {
+      chat.setHistoryId(id, { reset: true })
+    }
+    void loadHistoryDetail(id)
   },
   { immediate: true },
 )
 
 watch(
-  () => chat.sessionId.value,
+  () => chat.historyId.value,
   (id) => {
     if (!id || sessionId.value === id) return
     router.replace({ path: `/session/${id}`, query: { tab: currentTab.value } })
@@ -201,17 +329,14 @@ watch(
   (value) => {
     if (!value) {
       ottDialogVisible.value = true
+      historiesInitialized.value = false
+      sessionStore.setSessions([])
+      chat.reset()
+    } else if (!historiesInitialized.value) {
+      void loadHistoryList()
     }
   },
   { immediate: true },
-)
-
-watch(
-  () => chat.sessionId.value,
-  (id) => {
-    if (!id || sessionId.value === id) return
-    router.replace({ path: `/session/${id}`, query: { tab: currentTab.value } })
-  },
 )
 
 const sessions = computed(() => sessionStore.sessions)
@@ -334,6 +459,11 @@ const handleRedeemOtt = async () => {
     ElMessage.success(`已登录：${displayName}`)
     chat.reset()
     clearDraftAndUploads()
+    historiesInitialized.value = false
+    await loadHistoryList()
+    if (sessionId.value) {
+      await loadHistoryDetail(sessionId.value)
+    }
     closeOttDialog()
   } catch (error) {
     const message = error instanceof Error ? error.message : '兑换失败'
@@ -348,14 +478,25 @@ const handleLogout = () => {
   chat.reset()
   uploader.clear()
   draft.value = ''
+  sessionStore.setSessions([])
+  sessionStore.setHasMore(false)
+  historiesInitialized.value = false
+  historyDetailLoading.value = false
+  latestHistoryDetailId.value = null
   ElMessage.success('已退出登录')
   ottDialogVisible.value = true
+  router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
 }
 
-const handleNewSession = () => {
+const handleNewSession = async () => {
   clearDraftAndUploads()
-  chat.reset()
-  router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
+  const createdId = await createAndActivateHistory()
+  if (createdId) {
+    router.push({ path: `/session/${createdId}`, query: { tab: DEFAULT_TAB } })
+  } else {
+    chat.reset()
+    router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
+  }
 }
 
 const handleExample = (question: string) => {
@@ -365,7 +506,7 @@ const handleExample = (question: string) => {
 const handlePickAttachment = () => {
   if (!hasValidToken.value) {
     ElMessage.warning('请先兑换 OTT 登录后再上传附件')
-    openOttDialog()
+    ottDialogVisible.value = true
     return
   }
   fileInputRef.value?.click()
@@ -399,10 +540,16 @@ const handleRemoveAttachment = (taskId: string) => {
 }
 
 const handleSubmit = async (value: string) => {
-  if (!value.trim()) return
+  const text = value.trim()
+  if (!text) return
   if (currentTab.value !== 'qa') return
   if (!chatEnabled) {
     ElMessage.info('对话功能尚未接入后端接口，当前仅支持测试附件上传能力')
+    return
+  }
+  if (!hasValidToken.value) {
+    ElMessage.warning('请先兑换 OTT 登录后再发送消息')
+    ottDialogVisible.value = true
     return
   }
   if (hasPendingUploads.value) {
@@ -414,14 +561,22 @@ const handleSubmit = async (value: string) => {
     return
   }
   try {
-    const response = await chat.sendMessage({
-      content: value,
+    const historyId = await ensureActiveHistory()
+    if (!historyId) return
+    await chat.sendMessage({
+      content: text,
       attachments: attachmentsForSend.value,
-      sessionId: sessionId.value,
+      historyId,
     })
-    if (!sessionId.value && response.session_id) {
-      router.push({ path: `/session/${response.session_id}`, query: { tab: currentTab.value } })
-    }
+    const existing = sessionStore.sessions.find((item) => item.session_id === historyId)
+    const now = nowIsoString()
+    sessionStore.upsertSession({
+      session_id: historyId,
+      title: existing?.title ?? '未命名对话',
+      tab: existing?.tab ?? 'qa',
+      created: existing?.created ?? now,
+      last_active: now,
+    })
     clearDraftAndUploads()
   } catch (error) {
     const message = error instanceof Error ? error.message : '发送失败'
