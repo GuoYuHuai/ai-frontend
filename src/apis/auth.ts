@@ -19,7 +19,4 @@ export const redeemOtt = async (payload: RedeemOttPayload): Promise<RedeemOttRes
   return response.data
 }
 
-export const fetchCurrentUser = async (): Promise<UserProfile> => {
-  const response: AxiosResponse<UserProfile> = await http.get('/auth/me')
-  return response.data
-}
+// 某些部署环境可能尚未提供 /auth/me 接口，前端仅依赖 redeem 接口返回的用户信息。
