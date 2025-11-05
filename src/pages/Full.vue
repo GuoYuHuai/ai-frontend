@@ -207,6 +207,9 @@ const fileDetailData = ref<FileDetailResponse | null>(null)
 const fileDetailName = ref('')
 
 const DEFAULT_SESSION_TITLE = '新建会话'
+const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000
+const TIMESTAMP_NAME_PATTERN =
+  /^\d{4}(?:[-/年]\d{1,2}){2}(?:[ T日]\d{1,2}:\d{1,2}(?::\d{1,2})?)?$/
 
 const nowIsoString = () => new Date().toISOString()
 
@@ -250,6 +253,72 @@ const buildAutoSessionTitle = (text: string): string => {
   }
   const preview = normalized.slice(0, 5)
   return normalized.length > 5 ? `${preview}...` : preview
+}
+
+const parsePotentialTimestamp = (value: string): number | null => {
+  if (!value) return null
+  const numeric = Number(value)
+  if (!Number.isNaN(numeric)) {
+    const normalized = numeric < 1e12 ? numeric * 1000 : numeric
+    return normalized
+  }
+  const sanitized = value
+    .replace(/[年月]/g, '-')
+    .replace(/[日]/g, ' ')
+    .replace(/\//g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!sanitized) return null
+  const isoCandidate = sanitized.includes(' ') ? sanitized.replace(' ', 'T') : sanitized
+  const parsed = Date.parse(isoCandidate)
+  return Number.isNaN(parsed) ? null : parsed
+}
+
+const looksLikeAutoTimestamp = (name: string, createdIso: string): boolean => {
+  const trimmed = name.trim()
+  if (!trimmed) return true
+  const isNumericOnly = /^\d+$/.test(trimmed)
+  const matchesPattern = TIMESTAMP_NAME_PATTERN.test(trimmed)
+  if (!isNumericOnly && !matchesPattern) {
+    return false
+  }
+  const parsedName = parsePotentialTimestamp(trimmed)
+  if (parsedName == null) return true
+  const createdValue = Date.parse(createdIso)
+  if (Number.isNaN(createdValue)) return true
+  return Math.abs(parsedName - createdValue) <= TIMESTAMP_TOLERANCE_MS
+}
+
+const shouldUseDefaultTitle = (name: string | null | undefined, createdIso: string): boolean => {
+  if (!name) return true
+  const trimmed = name.trim()
+  if (!trimmed) return true
+  if (trimmed === DEFAULT_SESSION_TITLE) return true
+  if (looksLikeAutoTimestamp(trimmed, createdIso)) return true
+  return false
+}
+
+const extractErrorMessage = (error: unknown, fallback: string): string => {
+  if (error instanceof Error && error.message) {
+    return error.message
+  }
+  if (typeof error === 'string' && error) {
+    return error
+  }
+  if (
+    typeof error === 'object' &&
+    error &&
+    'message' in error &&
+    typeof (error as Record<string, unknown>).message === 'string'
+  ) {
+    return (error as Record<string, unknown>).message as string
+  }
+  return fallback
+}
+
+const isIgnorableFileDeleteMessage = (message: string): boolean => {
+  if (!message) return false
+  return /任务不存在|not\s*found/i.test(message)
 }
 
 const determineTitleAfterMessage = async (
@@ -316,9 +385,11 @@ const mapHistoryToSession = (item: HistoryLike): SessionItem => {
   const created = coerceIsoString(item.created_at)
   const updatedSource = item.updated_at ?? item.created_at ?? created
   const updated = coerceIsoString(updatedSource)
+  const rawName = typeof item.name === 'string' ? item.name : ''
+  const title = shouldUseDefaultTitle(rawName, created) ? DEFAULT_SESSION_TITLE : rawName.trim()
   return {
     session_id: item.id,
-    title: item.name && item.name.trim() ? item.name : DEFAULT_SESSION_TITLE,
+    title,
     tab: 'qa',
     created,
     last_active: updated,
@@ -409,6 +480,16 @@ const createAndActivateHistory = async (): Promise<string | null> => {
       updated_at: created.updated_at,
     })
     sessionStore.upsertSession(summary)
+    if (shouldUseDefaultTitle(created.name, summary.created)) {
+      const original = typeof created.name === 'string' ? created.name.trim() : ''
+      if (original && original !== DEFAULT_SESSION_TITLE) {
+        try {
+          await editHistory({ id: created.id, name: DEFAULT_SESSION_TITLE })
+        } catch (renameError) {
+          console.warn('[history] failed to normalize initial title', renameError)
+        }
+      }
+    }
     chat.setHistoryId(created.id, { reset: true })
     applyHistoryAttachments([])
     historiesInitialized.value = true
@@ -744,6 +825,17 @@ const handleViewAttachmentDetail = async (attachment: Attachment) => {
 
 const handleDeleteAttachment = async (attachment: Attachment) => {
   if (!ensureAuthenticated()) return
+  const removeLocalAttachment = () => {
+    historyFiles.value = historyFiles.value.filter((item) => item.file_id !== attachment.file_id)
+    if (fileDetailDialogVisible.value && fileDetailName.value === attachment.filename) {
+      fileDetailDialogVisible.value = false
+    }
+  }
+  const refreshHistoryDetail = async () => {
+    if (sessionId.value) {
+      await loadHistoryDetail(sessionId.value)
+    }
+  }
   try {
     await ElMessageBox.confirm(
       `确定要删除附件“${attachment.filename}”吗？删除后不可恢复。`,
@@ -770,16 +862,17 @@ const handleDeleteAttachment = async (attachment: Attachment) => {
 
   try {
     await deleteFiles({ final_file_id_list: [attachment.file_id] })
-    historyFiles.value = historyFiles.value.filter((item) => item.file_id !== attachment.file_id)
-    if (fileDetailDialogVisible.value && fileDetailName.value === attachment.filename) {
-      fileDetailDialogVisible.value = false
-    }
-    if (sessionId.value) {
-      await loadHistoryDetail(sessionId.value)
-    }
+    removeLocalAttachment()
+    await refreshHistoryDetail()
     ElMessage.success('附件已删除')
   } catch (error) {
-    const message = error instanceof Error ? error.message : '附件删除失败，请稍后重试'
+    const message = extractErrorMessage(error, '附件删除失败，请稍后重试')
+    if (isIgnorableFileDeleteMessage(message)) {
+      removeLocalAttachment()
+      await refreshHistoryDetail()
+      ElMessage.success('附件已删除')
+      return
+    }
     ElMessage.error(message)
   }
 }
@@ -886,8 +979,39 @@ const handleFileChange = (event: Event) => {
   target.value = ''
 }
 
-const handleRemoveAttachment = (taskId: string) => {
-  uploader.removeTask(taskId)
+const handleRemoveAttachment = async (taskId: string) => {
+  const task = uploadTasks.value.find((item) => item.id === taskId)
+  if (!task) return
+  if (task.status === 'uploading') {
+    ElMessage.info('文件正在上传，暂时无法删除')
+    return
+  }
+
+  const removeLocalTask = () => {
+    uploader.removeTask(taskId)
+  }
+
+  const fileId = task.fileId ?? task.attachment?.file_id
+  if (!fileId) {
+    removeLocalTask()
+    return
+  }
+
+  if (!ensureAuthenticated()) return
+
+  try {
+    await deleteFiles({ final_file_id_list: [fileId] })
+    removeLocalTask()
+    ElMessage.success('附件已移除')
+  } catch (error) {
+    const message = extractErrorMessage(error, '附件删除失败，请稍后重试')
+    if (isIgnorableFileDeleteMessage(message)) {
+      removeLocalTask()
+      ElMessage.success('附件已移除')
+      return
+    }
+    ElMessage.error(message)
+  }
 }
 
 const handleSubmit = async (value: string) => {

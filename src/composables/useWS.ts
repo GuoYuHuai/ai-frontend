@@ -119,7 +119,7 @@ export const useWS = (
     if (token) {
       const trimmedToken = token.trim()
       if (trimmedToken) {
-        normalizedProtocols.push('Bearer', trimmedToken, `token=${trimmedToken}`)
+        normalizedProtocols.push('Bearer', trimmedToken, `jwt.${trimmedToken}`)
       }
     }
 
