@@ -2,7 +2,7 @@ import { computed, reactive, ref, watch } from 'vue'
 
 import { sha256 as createSha256 } from 'js-sha256'
 
-import { initUpload, mergeUpload, uploadChunk } from '@/apis/upload'
+import { fetchUploadStatus, initUpload, mergeUpload, uploadChunk } from '@/apis/upload'
 import type { Attachment } from '@/types'
 import { formatFileSize, validateFile, type FileValidationOptions } from '@/utils/file'
 
@@ -49,6 +49,8 @@ const computeSha256Hex = async (blob: Blob): Promise<string> => {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+export const UPLOAD_CANCELLED_MESSAGE = '上传任务已取消'
+
 export const useUploader = (options: UseUploaderOptions = {}) => {
   const tasks = ref<UploadTask[]>([])
   const activeCount = ref(0)
@@ -94,10 +96,13 @@ export const useUploader = (options: UseUploaderOptions = {}) => {
     task.progress = 0
 
     try {
+      const totalHash = await computeSha256Hex(task.file)
+
       const initResponse = await initUpload({
         file_name: task.file.name,
         total_size: task.file.size,
         chunk_size: chunkSize,
+        hash: totalHash,
       })
 
       const uploadId = initResponse.upload_task_id
@@ -133,6 +138,17 @@ export const useUploader = (options: UseUploaderOptions = {}) => {
         }
 
         task.progress = Math.round((index / totalParts) * 100)
+
+        try {
+          const status = await fetchUploadStatus({ upload_task_id: uploadId })
+          if (status?.total_chunks && Array.isArray(status.chunk_list)) {
+            const validChunks = status.chunk_list.filter((chunk) => chunk.is_valid).length
+            const serverProgress = Math.round((validChunks / status.total_chunks) * 100)
+            task.progress = Math.max(task.progress, serverProgress)
+          }
+        } catch (statusError) {
+          console.warn('[uploader] failed to fetch upload status', statusError)
+        }
       }
 
       const merged = await mergeUpload({
@@ -199,7 +215,7 @@ export const useUploader = (options: UseUploaderOptions = {}) => {
         (task) => {
           if (!task) {
             stop()
-            reject(new Error('任务不存在'))
+            reject(new Error(UPLOAD_CANCELLED_MESSAGE))
             return
           }
           if (task.status === 'success' && task.attachment) {

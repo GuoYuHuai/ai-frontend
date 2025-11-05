@@ -111,13 +111,23 @@ export const useWS = (
     status.value = 'connecting'
     lastActivity = Date.now()
 
-    const protocols = [...(options.protocols ?? [])]
+    const configuredProtocols = [...(options.protocols ?? [])]
+    const normalizedProtocols = configuredProtocols
+      .map((proto) => (typeof proto === 'string' ? proto.trim() : ''))
+      .filter((proto) => Boolean(proto))
     const token = options.bearerToken ? toValue(options.bearerToken) : undefined
     if (token) {
-      protocols.push(`Bearer ${token}`)
+      const trimmedToken = token.trim()
+      if (trimmedToken) {
+        normalizedProtocols.push('Bearer', trimmedToken, `jwt.${trimmedToken}`)
+      }
     }
 
-    const ws = new WebSocket(targetUrl, protocols.length ? protocols : undefined)
+    const uniqueProtocols = normalizedProtocols.length
+      ? Array.from(new Set(normalizedProtocols))
+      : undefined
+
+    const ws = new WebSocket(targetUrl, uniqueProtocols)
     if (options.binaryType) {
       ws.binaryType = options.binaryType
     }
