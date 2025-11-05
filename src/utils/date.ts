@@ -25,8 +25,47 @@ const relativeFormatter = new Intl.RelativeTimeFormat(DEFAULT_LOCALE, {
 
 const DAY_IN_MS = 86400000
 
-const ensureDate = (value: string | number | Date): Date =>
-  value instanceof Date ? value : new Date(value)
+const toEpochMilliseconds = (value: string | number | Date): number => {
+  if (value instanceof Date) {
+    return value.getTime()
+  }
+
+  const normalizeNumeric = (input: number): number => {
+    if (!Number.isFinite(input)) {
+      return Date.now()
+    }
+    const absolute = Math.abs(input)
+    return absolute < 1e12 ? input * 1000 : input
+  }
+
+  if (typeof value === 'number') {
+    return normalizeNumeric(value)
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) {
+      return Date.now()
+    }
+    const numeric = Number(trimmed)
+    if (!Number.isNaN(numeric)) {
+      return normalizeNumeric(numeric)
+    }
+    const parsed = Date.parse(trimmed)
+    if (!Number.isNaN(parsed)) {
+      return parsed
+    }
+    return Date.now()
+  }
+
+  return Date.now()
+}
+
+const ensureDate = (value: string | number | Date): Date => {
+  const timestamp = toEpochMilliseconds(value)
+  const result = new Date(timestamp)
+  return Number.isNaN(result.getTime()) ? new Date(Date.now()) : result
+}
 
 const startOfDay = (value: string | number | Date): number => {
   const date = ensureDate(value)

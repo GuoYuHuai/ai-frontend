@@ -88,6 +88,8 @@ import { computed, ref, watch } from 'vue'
 import type { SessionItem, TabKey } from '@/types'
 import { formatRelativeTime, getDateGroupLabel } from '@/utils/date'
 
+const DEFAULT_SESSION_TITLE = '新建会话'
+
 type SessionGroup = {
   label: string
   items: SessionItem[]
@@ -156,7 +158,7 @@ watch(
 
 const tabLabel = (tab: TabKey) => TAB_LABELS[tab]
 
-const defaultTitle = (tab: TabKey) => `${TAB_LABELS[tab]}会话`
+const defaultTitle = (tab: TabKey) => (tab === 'qa' ? DEFAULT_SESSION_TITLE : `${TAB_LABELS[tab]}会话`)
 </script>
 
 <style scoped>

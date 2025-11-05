@@ -49,6 +49,8 @@ const computeSha256Hex = async (blob: Blob): Promise<string> => {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+export const UPLOAD_CANCELLED_MESSAGE = '上传任务已取消'
+
 export const useUploader = (options: UseUploaderOptions = {}) => {
   const tasks = ref<UploadTask[]>([])
   const activeCount = ref(0)
@@ -213,7 +215,7 @@ export const useUploader = (options: UseUploaderOptions = {}) => {
         (task) => {
           if (!task) {
             stop()
-            reject(new Error('任务不存在'))
+            reject(new Error(UPLOAD_CANCELLED_MESSAGE))
             return
           }
           if (task.status === 'success' && task.attachment) {

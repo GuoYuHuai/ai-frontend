@@ -177,7 +177,7 @@ import { CHAT_FEATURE_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
 import type { Attachment, HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
 import { useChatSession } from '@/composables/useChatSession'
-import { useUploader } from '@/composables/useUploader'
+import { useUploader, UPLOAD_CANCELLED_MESSAGE } from '@/composables/useUploader'
 import type { UploadTask } from '@/composables/useUploader'
 import { useSessionStore } from '@/store/sessionStore'
 import { useUIStore } from '@/store/uiStore'
@@ -206,7 +206,73 @@ const fileDetailError = ref<string | null>(null)
 const fileDetailData = ref<FileDetailResponse | null>(null)
 const fileDetailName = ref('')
 
+const DEFAULT_SESSION_TITLE = '新建会话'
+
 const nowIsoString = () => new Date().toISOString()
+
+const coerceIsoString = (value?: unknown): string => {
+  if (value instanceof Date) {
+    return value.toISOString()
+  }
+  if (typeof value === 'number') {
+    const numeric = value < 1e12 ? value * 1000 : value
+    return new Date(numeric).toISOString()
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) {
+      return nowIsoString()
+    }
+    const numeric = Number(trimmed)
+    if (!Number.isNaN(numeric)) {
+      const normalized = numeric < 1e12 ? numeric * 1000 : numeric
+      return new Date(normalized).toISOString()
+    }
+    const parsed = Date.parse(trimmed)
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toISOString()
+    }
+  }
+  return nowIsoString()
+}
+
+const isDefaultTitle = (value?: string | null): boolean => {
+  if (!value) return true
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  return trimmed === DEFAULT_SESSION_TITLE
+}
+
+const buildAutoSessionTitle = (text: string): string => {
+  const normalized = text.replace(/\s+/g, ' ').trim()
+  if (!normalized) {
+    return DEFAULT_SESSION_TITLE
+  }
+  const preview = normalized.slice(0, 5)
+  return normalized.length > 5 ? `${preview}...` : preview
+}
+
+const determineTitleAfterMessage = async (
+  historyId: string,
+  message: string,
+  current?: SessionItem | null,
+): Promise<string> => {
+  const existingTitle = current?.title ?? DEFAULT_SESSION_TITLE
+  if (!isDefaultTitle(existingTitle)) {
+    return existingTitle
+  }
+  const candidate = buildAutoSessionTitle(message)
+  if (!candidate || candidate === existingTitle) {
+    return existingTitle
+  }
+  try {
+    await editHistory({ id: historyId, name: candidate })
+    return candidate
+  } catch (error) {
+    console.error('[history] failed to auto rename session', error)
+    return existingTitle
+  }
+}
 
 interface HistoryLike {
   id: string
@@ -247,11 +313,12 @@ const applyHistoryAttachments = (list: unknown) => {
 }
 
 const mapHistoryToSession = (item: HistoryLike): SessionItem => {
-  const created = item.created_at ?? nowIsoString()
-  const updated = item.updated_at ?? created
+  const created = coerceIsoString(item.created_at)
+  const updatedSource = item.updated_at ?? item.created_at ?? created
+  const updated = coerceIsoString(updatedSource)
   return {
     session_id: item.id,
-    title: item.name && item.name.trim() ? item.name : '未命名对话',
+    title: item.name && item.name.trim() ? item.name : DEFAULT_SESSION_TITLE,
     tab: 'qa',
     created,
     last_active: updated,
@@ -569,13 +636,17 @@ const handleRenameSession = async (targetSessionId: string) => {
   try {
     promptResult = await ElMessageBox.prompt('请输入新的会话名称', '重命名会话', {
       inputValue: current?.title ?? '',
-      inputPlaceholder: '未命名对话',
+      inputPlaceholder: DEFAULT_SESSION_TITLE,
       confirmButtonText: '保存',
       cancelButtonText: '取消',
       closeOnClickModal: false,
     })
   } catch (error) {
-    if (typeof error === 'object' && error && 'action' in error) {
+    if (
+      (typeof error === 'object' && error && 'action' in error) ||
+      error === 'cancel' ||
+      error === 'close'
+    ) {
       return
     }
     console.error('[history] failed to open rename prompt', error)
@@ -614,7 +685,7 @@ const handleDeleteSession = async (targetSessionId: string) => {
   const current = sessionStore.sessions.find((item) => item.session_id === targetSessionId)
   try {
     await ElMessageBox.confirm(
-      `确定要删除会话“${current?.title || '未命名对话'}”吗？删除后不可恢复。`,
+      `确定要删除会话“${current?.title || DEFAULT_SESSION_TITLE}”吗？删除后不可恢复。`,
       '删除会话',
       {
         confirmButtonText: '删除',
@@ -624,7 +695,11 @@ const handleDeleteSession = async (targetSessionId: string) => {
       },
     )
   } catch (error) {
-    if (typeof error === 'object' && error && 'action' in error) {
+    if (
+      (typeof error === 'object' && error && 'action' in error) ||
+      error === 'cancel' ||
+      error === 'close'
+    ) {
       return
     }
     console.error('[history] failed to open delete confirm', error)
@@ -681,7 +756,11 @@ const handleDeleteAttachment = async (attachment: Attachment) => {
       },
     )
   } catch (error) {
-    if (typeof error === 'object' && error && 'action' in error) {
+    if (
+      (typeof error === 'object' && error && 'action' in error) ||
+      error === 'cancel' ||
+      error === 'close'
+    ) {
       return
     }
     console.error('[file] failed to open delete confirm', error)
@@ -797,6 +876,9 @@ const handleFileChange = (event: Event) => {
         .waitForTask(task.id)
         .catch((error) => {
           const message = error instanceof Error ? error.message : '上传失败'
+          if (message === UPLOAD_CANCELLED_MESSAGE) {
+            return
+          }
           ElMessage.error(message)
         })
     }
@@ -839,12 +921,14 @@ const handleSubmit = async (value: string) => {
     })
     const existing = sessionStore.sessions.find((item) => item.session_id === historyId)
     const now = nowIsoString()
+    const title = await determineTitleAfterMessage(historyId, text, existing)
     sessionStore.upsertSession({
       session_id: historyId,
-      title: existing?.title ?? '未命名对话',
+      title,
       tab: existing?.tab ?? 'qa',
       created: existing?.created ?? now,
       last_active: now,
+      favorite: existing?.favorite,
     })
     clearDraftAndUploads()
   } catch (error) {
