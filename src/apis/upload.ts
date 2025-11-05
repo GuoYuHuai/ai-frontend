@@ -123,3 +123,11 @@ export interface FileDeletePayload {
 export const deleteFiles = async (payload: FileDeletePayload): Promise<void> => {
   await http.post('/file/delete', payload)
 }
+
+export const downloadFile = async (finalFileId: string): Promise<Blob> => {
+  const response = await http.get('/file/download', {
+    params: { final_file_id: finalFileId },
+    responseType: 'blob',
+  })
+  return response.data as Blob
+}
