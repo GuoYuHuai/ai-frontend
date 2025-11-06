@@ -30,9 +30,9 @@
           title="对话接口尚未上线"
           description="当前仅支持调试附件上传能力，发送提问将在后端接口就绪后开放。"
         />
-        <div v-if="messageList.length" class="chat-area__conversation">
+        <div v-if="visibleMessages.length" class="chat-area__conversation">
           <article
-            v-for="message in messageList"
+            v-for="message in visibleMessages"
             :key="message.id"
             class="chat-message"
             :class="messageClasses(message)"
@@ -349,11 +349,23 @@ const avatarLabel = (role: ChatMessage['role']) => {
   return 'T'
 }
 
-const filterSegmentsByType = (message: ChatMessage, type: MessageContentSegment['type']) =>
-  (message.segments ?? []).filter(
-    (segment) =>
-      segment.type === type && typeof segment.content === 'string' && segment.content.trim().length > 0,
-  )
+const filterSegmentsByType = (message: ChatMessage, type: MessageContentSegment['type']) => {
+  const segments = message.segments ?? []
+  const filtered: MessageContentSegment[] = []
+  segments.forEach((segment) => {
+    if (segment.type !== type) return
+    if (typeof segment.content !== 'string') return
+    const content = segment.content
+    if (!content.trim().length) return
+    const last = filtered[filtered.length - 1]
+    if (last && last.content === content) {
+      last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
+      return
+    }
+    filtered.push({ ...segment, content })
+  })
+  return filtered
+}
 
 const textSegments = (message: ChatMessage) => filterSegmentsByType(message, 'text')
 const processSegments = (message: ChatMessage) => filterSegmentsByType(message, 'process')
@@ -371,6 +383,22 @@ const hasDetails = (message: ChatMessage) => {
   if (message.role !== 'assistant') return false
   return Boolean(processSegments(message).length || thinkSegments(message).length)
 }
+
+const hasRenderableText = (value?: string | null) =>
+  typeof value === 'string' && value.trim().length > 0
+
+const shouldDisplayMessage = (message: ChatMessage) => {
+  if (message.status === 'error') return true
+  if (message.status === 'streaming' && message.role === 'assistant') return true
+  if (textSegments(message).length) return true
+  if (hasDetails(message)) return true
+  if (hasRenderableText(message.content)) return true
+  if (Array.isArray(message.attachments) && message.attachments.length > 0) return true
+  if (Array.isArray(message.references) && message.references.length > 0) return true
+  return false
+}
+
+const visibleMessages = computed(() => messageList.value.filter(shouldDisplayMessage))
 
 const detailsExpanded = (id: string) => Boolean(expandedDetails.value[id])
 
@@ -462,14 +490,14 @@ const scrollToBottom = () => {
 }
 
 watch(
-  () => messageList.value.length,
+  () => visibleMessages.value.length,
   () => {
     nextTick(scrollToBottom)
   },
 )
 
 watch(
-  () => messageList.value.map((message) => message.id),
+  () => visibleMessages.value.map((message) => message.id),
   (ids) => {
     const next: Record<string, boolean> = {}
     ids.forEach((id) => {
@@ -580,7 +608,7 @@ watch(
   flex-shrink: 0;
   width: 36px;
   height: 36px;
-  border-radius: 50%;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
