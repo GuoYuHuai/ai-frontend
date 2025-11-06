@@ -1,7 +1,5 @@
 const isAbsoluteUrl = (value: string) => /^(?:[a-z][a-z\d+\-.]*:)?\/\//i.test(value)
 
-const DEFAULT_API_BASE_URL = 'http://172.31.11.100:18000'
-
 const normalizeBaseUrl = (value?: string | null) => {
   if (!value) return ''
   const trimmed = value.trim()

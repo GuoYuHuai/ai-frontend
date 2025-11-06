@@ -33,18 +33,6 @@ const sanitizeProtocolToken = (value: string): string | null => {
   const normalized = trimmed.replace(/[^A-Za-z0-9!#$%&'*+\-.^_`|~]/g, '')
   return normalized || null
 }
-
-const appendAuthorizationQuery = (url: string, token: string): string => {
-  try {
-    const target = new URL(url)
-    target.searchParams.set('authorization', `Bearer ${token}`)
-    return target.toString()
-  } catch (error) {
-    console.warn('[ws] failed to append authorization token to url', error)
-    return url
-  }
-}
-
 export const useWS = (
   url: MaybeRefOrGetter<string | null | undefined>,
   handlers: UseWSHandlers = {},
@@ -133,29 +121,21 @@ export const useWS = (
     status.value = 'connecting'
     lastActivity = Date.now()
 
-    const configuredProtocols = [...(options.protocols ?? [])]
-    const normalizedProtocols = configuredProtocols
-      .map((proto) => (typeof proto === 'string' ? proto.trim() : ''))
-      .filter((proto) => Boolean(proto))
     const token = options.bearerToken ? toValue(options.bearerToken) : undefined
-    let finalUrl = targetUrl
+    // 按文档要求，通过子协议传递鉴权信息：
+    //   Sec-WebSocket-Protocol: Bearer, <JWT>
+    // 注意顺序：Bearer 在前，token 在后；不要再拼到 URL 查询参数里
+    const requestedProtocols: string[] = []
     if (token) {
-      const sanitizedToken = sanitizeProtocolToken(token)
-      if (sanitizedToken) {
-        normalizedProtocols.push(sanitizedToken)
-        const prefixed = sanitizeProtocolToken(`jwt.${sanitizedToken}`)
-        if (prefixed) {
-          normalizedProtocols.push(prefixed)
-        }
-        finalUrl = appendAuthorizationQuery(targetUrl, token)
+      const sanitized = sanitizeProtocolToken(token)
+      if (sanitized) {
+        requestedProtocols.push('Bearer', sanitized)
       }
     }
+    const ws = new WebSocket(targetUrl, requestedProtocols.length ? requestedProtocols : undefined)
 
-    const uniqueProtocols = normalizedProtocols.length
-      ? Array.from(new Set(normalizedProtocols))
-      : undefined
 
-    const ws = new WebSocket(finalUrl, uniqueProtocols)
+
     if (options.binaryType) {
       ws.binaryType = options.binaryType
     }
