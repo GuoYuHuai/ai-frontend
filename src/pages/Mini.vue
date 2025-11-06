@@ -6,9 +6,16 @@
         <p class="mini-subtitle">为 OA 场景定制的快捷对话窗口</p>
         <p v-if="hasValidToken" class="mini-user">当前登录：{{ userDisplayName }}</p>
       </div>
-      <el-button type="primary" size="small" :disabled="!currentSessionId" @click="openFull">
+      <el-button
+          v-if="!isEmbedded"
+          type="primary"
+          size="small"
+          :disabled="!currentSessionId"
+          @click="openFull"
+      >
         打开完整界面
       </el-button>
+
     </header>
     <section class="mini-status">
       <el-alert
@@ -72,6 +79,8 @@
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+const params = new URLSearchParams(window.location.search)
+const isEmbedded = params.get('embed') === '1'
 
 import ChatArea from '@/components/ChatArea.vue'
 import InputBar from '@/components/InputBar.vue'
@@ -90,6 +99,30 @@ const uploader = useUploader({
   validation: { maxSize: 50 * 1024 * 1024 },
 })
 const { user, hasValidToken, autoLoading, autoError, autoLoginWithCookie } = useAuth()
+onMounted(() => {
+  const root = document.querySelector('.mini-page') as HTMLElement | null
+  if (!root) return
+
+  const postSize = () => {
+    const h = Math.ceil(root.getBoundingClientRect().height)
+    window.parent?.postMessage({ type: 'ai-mini:resize', height: h }, '*')
+  }
+
+  // 内嵌时才启用
+  if (isEmbedded) {
+    // 初次渲染
+    postSize()
+
+    // 监听布局变化
+    const ro = new ResizeObserver(() => postSize())
+    ro.observe(root)
+
+    // 父页请求时重报
+    window.addEventListener('message', (e) => {
+      if ((e.data || {}).type === 'ai-mini:request-resize') postSize()
+    })
+  }
+})
 
 const autoLoginState = ref<'idle' | 'pending' | 'error' | 'success'>(
   hasValidToken.value ? 'success' : 'idle',
@@ -293,13 +326,21 @@ const submitLabel = computed(() => {
 })
 
 const openFull = () => {
-  if (currentSessionId.value) {
-    router.push({ path: `/session/${currentSessionId.value}`, query: { tab: 'qa' } })
+  const href = currentSessionId.value
+      ? `/ai/full?tab=qa&session=${encodeURIComponent(currentSessionId.value)}`
+      : `/ai/full?tab=qa`
+
+  if (isEmbedded) {
+    // 方式1：postMessage 给父页（推荐，父页可控）
+    window.parent?.postMessage({ type: 'ai-mini:navigate', href }, '*')
+
+    // 方式2：直接顶层跳转（同源可行）
+    // window.top.location.href = href
   } else {
-    router.push({ path: '/full', query: { tab: 'qa' } })
+    // 非内嵌场景，走你原来的路由
+    router.push(href)
   }
 }
-
 const noop = () => {}
 
 watch(
@@ -395,4 +436,16 @@ onMounted(() => {
     gap: 8px;
   }
 }
+:root { --ai-app-bg: transparent; }
+
+.mini-page {
+  background: transparent;
+  padding: 12px;
+}
+
+/* 内嵌模式更紧凑 */
+:global(body) {
+  background: transparent !important;
+}
+
 </style>
