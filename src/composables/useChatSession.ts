@@ -26,18 +26,26 @@ const normalizeSegments = (
 ): MessageContentSegment[] => {
   if (!content) return []
   if (Array.isArray(content)) {
-    return content
-      .map((item) => {
-        if (typeof item !== 'object' || !item) return null
-        const rawContent = 'content' in item ? (item as { content?: unknown }).content : null
-        if (typeof rawContent !== 'string') return null
-        const rawType = 'type' in item ? (item as { type?: unknown }).type : 'text'
-        return {
-          type: normalizeSegmentType(rawType),
-          content: rawContent,
-        }
-      })
-      .filter((item): item is MessageContentSegment => Boolean(item))
+    const segments: MessageContentSegment[] = []
+    content.forEach((item) => {
+      if (typeof item !== 'object' || !item) return
+      const rawContent = 'content' in item ? (item as { content?: unknown }).content : null
+      if (typeof rawContent !== 'string') return
+      const rawType = 'type' in item ? (item as { type?: unknown }).type : 'text'
+      const info =
+        'info' in item && typeof (item as { info?: unknown }).info === 'object'
+          ? ((item as { info?: Record<string, unknown> | null }).info ?? undefined)
+          : undefined
+      const segment: MessageContentSegment = {
+        type: normalizeSegmentType(rawType),
+        content: rawContent,
+      }
+      if (info) {
+        segment.info = info
+      }
+      segments.push(segment)
+    })
+    return segments
   }
   if (typeof content === 'string') {
     return [{ type: 'text', content }]
@@ -46,7 +54,10 @@ const normalizeSegments = (
 }
 
 const flattenSegments = (segments: MessageContentSegment[]): string =>
-  segments.map((segment) => segment.content).join('')
+  segments
+    .filter((segment) => segment.type === 'text')
+    .map((segment) => segment.content)
+    .join('')
 
 const normalizeAttachment = (value: unknown): Attachment | null => {
   if (!value || typeof value !== 'object') return null
@@ -90,17 +101,69 @@ const transformHistoryMessage = (record: HistoryMessagePayload): ChatMessage => 
   }
 }
 
+const longestCommonPrefixLength = (a: string, b: string): number => {
+  const minLength = Math.min(a.length, b.length)
+  let index = 0
+  while (index < minLength && a[index] === b[index]) {
+    index += 1
+  }
+  return index
+}
+
 const mergeSegments = (target: ChatMessage, incoming: MessageContentSegment[]) => {
   if (!incoming.length) return
   target.segments = target.segments ?? []
 
   incoming.forEach((segment) => {
     if (!segment.content) return
-    const last = target.segments![target.segments!.length - 1]
+    const segments = target.segments as MessageContentSegment[]
+    const last = segments[segments.length - 1]
+
+    if (segment.type === 'process') {
+      const lastProcessIndex = [...segments]
+        .map((item, index) => ({ item, index }))
+        .reverse()
+        .find((entry) => entry.item.type === 'process')?.index
+      if (lastProcessIndex != null) {
+        const existing = segments[lastProcessIndex]
+        if (existing.type === 'process') {
+          if (
+            segment.content === existing.content ||
+            segment.content.startsWith(existing.content) ||
+            existing.content.startsWith(segment.content)
+          ) {
+            existing.content = segment.content
+            existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
+            return
+          }
+        }
+      }
+      segments.push({ ...segment })
+      return
+    }
+
     if (last && last.type === segment.type) {
-      last.content += segment.content
+      const existingContent = last.content
+      const incomingContent = segment.content
+      if (incomingContent === existingContent) {
+        last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
+        return
+      }
+      if (incomingContent.startsWith(existingContent)) {
+        last.content = incomingContent
+      } else if (existingContent.startsWith(incomingContent)) {
+        // ignore shorter rollback frames
+      } else {
+        const prefixLength = longestCommonPrefixLength(existingContent, incomingContent)
+        if (prefixLength > 0) {
+          last.content = incomingContent
+        } else {
+          last.content = existingContent + incomingContent
+        }
+      }
+      last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
     } else {
-      target.segments!.push({ ...segment })
+      segments.push({ ...segment })
     }
   })
 
@@ -117,6 +180,7 @@ interface SendMessagePayload {
 interface ChatAgentAnswerSegment {
   type?: string
   content?: string
+  info?: Record<string, unknown>
 }
 
 interface ChatAgentStreamData {
@@ -163,18 +227,21 @@ export const useChatSession = () => {
     )
     if (!target) return
 
-    const segments = Array.isArray(payload.answer)
-      ? payload.answer
-          .map((item) => {
-            if (!item || typeof item !== 'object') return null
-            if (typeof item.content !== 'string') return null
-            return {
-              type: normalizeSegmentType(item.type),
-              content: item.content,
-            }
-          })
-          .filter((item): item is MessageContentSegment => Boolean(item))
-      : []
+    const segments: MessageContentSegment[] = []
+    if (Array.isArray(payload.answer)) {
+      payload.answer.forEach((item) => {
+        if (!item || typeof item !== 'object') return
+        if (typeof item.content !== 'string') return
+        const segment: MessageContentSegment = {
+          type: normalizeSegmentType(item.type),
+          content: item.content,
+        }
+        if (item.info && typeof item.info === 'object') {
+          segment.info = item.info as Record<string, unknown>
+        }
+        segments.push(segment)
+      })
+    }
 
     if (segments.length) {
       mergeSegments(target, segments)
@@ -407,6 +474,28 @@ export const useChatSession = () => {
 
     const fileIds = attachments?.map((item) => item.file_id).filter(Boolean) ?? []
 
+    interface ChatAgentMessagePayload {
+      role: 'user' | 'assistant'
+      content: { type: 'text'; content: string }[]
+    }
+
+    const serializeMessage = (message: ChatMessage): ChatAgentMessagePayload => ({
+      role: message.role as 'user' | 'assistant',
+      content: (Array.isArray(message.segments) && message.segments.length
+        ? message.segments
+        : [{ type: 'text', content: message.content }]
+      )
+        .filter((segment) => segment.type === 'text' && segment.content)
+        .map((segment) => ({ type: 'text', content: segment.content })),
+    })
+
+    const priorMessages = messages.value
+      .filter((item) => item.id !== userMessage.id)
+      .filter((item): item is ChatMessage & { role: 'user' | 'assistant' } =>
+        item.role === 'user' || item.role === 'assistant',
+      )
+      .map((item) => serializeMessage(item))
+
     try {
       await ensureSocketReady()
       const payload = {
@@ -414,14 +503,9 @@ export const useChatSession = () => {
         data: {
           history_id: targetHistoryId,
           chat_id: chatId,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'text', content: text }],
-            },
-          ],
+          messages: [...priorMessages, serializeMessage(userMessage)],
           final_file_id_list: fileIds,
-          enable_thinking: Boolean(enableThinking),
+          enable_thinking: enableThinking ?? true,
         },
       }
       socketSend(JSON.stringify(payload))

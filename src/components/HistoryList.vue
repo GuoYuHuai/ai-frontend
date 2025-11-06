@@ -14,10 +14,6 @@
         </template>
       </el-input>
     </header>
-    <div class="history-list__filters">
-      <el-tag class="history-list__filter" effect="plain" type="info">全部</el-tag>
-      <el-tag class="history-list__filter" effect="plain" type="info">收藏</el-tag>
-    </div>
     <div class="history-list__content">
       <el-skeleton v-if="loading" animated :rows="6" />
       <template v-else>
@@ -42,7 +38,6 @@
                 <div class="history-list__item-body" @click="emit('select', item.session_id)">
                   <div class="history-list__item-main">
                     <span class="history-list__item-title">{{ item.title || defaultTitle(item.tab) }}</span>
-                    <el-tag v-if="item.favorite" size="small" type="warning" effect="plain">收藏</el-tag>
                   </div>
                   <div class="history-list__item-meta">
                     <span class="history-list__item-tab">{{ tabLabel(item.tab) }}</span>
@@ -176,17 +171,6 @@ const defaultTitle = (tab: TabKey) => (tab === 'qa' ? DEFAULT_SESSION_TITLE : `$
   position: sticky;
   top: 0;
   z-index: 1;
-}
-
-.history-list__filters {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.history-list__filter {
-  cursor: pointer;
-  border-radius: 999px;
 }
 
 .history-list__content {

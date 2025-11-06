@@ -1,36 +1,398 @@
 <template>
   <div class="mini-page">
-    <el-empty description="精简模式暂不提供完整功能，请使用完整版界面">
-      <template #default>
-        <p class="mini-tip">所有智能对话、历史记录与文件能力请前往完整界面体验。</p>
-        <el-button type="primary" @click="goFull">进入完整界面</el-button>
-      </template>
-    </el-empty>
+    <header class="mini-header">
+      <div class="mini-header__info">
+        <h1 class="mini-title">智慧办公助手</h1>
+        <p class="mini-subtitle">为 OA 场景定制的快捷对话窗口</p>
+        <p v-if="hasValidToken" class="mini-user">当前登录：{{ userDisplayName }}</p>
+      </div>
+      <el-button type="primary" size="small" :disabled="!currentSessionId" @click="openFull">
+        打开完整界面
+      </el-button>
+    </header>
+    <section class="mini-status">
+      <el-alert
+        v-if="authStatus === 'error'"
+        type="error"
+        :closable="false"
+        show-icon
+        title="登录失败，暂无法连接智能助手"
+      >
+        <template #default>
+          <div class="mini-status__content">
+            <span>{{ autoLoginErrorMessage }}</span>
+            <el-button type="primary" text :loading="autoLoginPending" @click="handleRetryLogin">
+              重新登录
+            </el-button>
+          </div>
+        </template>
+      </el-alert>
+      <el-alert
+        v-else-if="authStatus === 'pending'"
+        type="info"
+        :closable="false"
+        show-icon
+        title="正在同步 OA 登录状态..."
+      />
+    </section>
+    <ChatArea
+      :tab="'qa'"
+      :session-id="currentSessionId"
+      :is-mobile="true"
+      :messages="chat.messages"
+      :upload-tasks="uploadTasks"
+      :attachments="completedAttachments"
+      :history-files="historyFiles"
+      :is-streaming="chat.streaming"
+      :is-sending="chat.sending"
+      :chat-enabled="chatEnabled"
+      @start-new="handleNewSession"
+      @use-example="handleExample"
+      @toggle-sidebar="noop"
+      @remove-attachment="handleRemoveAttachment"
+      @view-attachment="showAttachmentDetail"
+      @delete-attachment="confirmDeleteHistoryAttachment"
+    />
+    <InputBar
+      v-model="draft"
+      :disabled="inputDisabled"
+      :placeholder="inputPlaceholder"
+      :submit-label="submitLabel"
+      @submit="handleSubmit"
+      @pick-attachment="handlePickAttachment"
+      @toggle-language="notifyUpcoming"
+      @start-voice="notifyUpcoming"
+      @clear="handleClear"
+    />
+    <input ref="fileInputRef" class="mini-file-input" type="file" multiple @change="handleFileChange" />
   </div>
 </template>
 
 <script setup lang="ts">
+import { ElMessage } from 'element-plus'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-const router = useRouter()
+import ChatArea from '@/components/ChatArea.vue'
+import InputBar from '@/components/InputBar.vue'
+import { CHAT_FEATURE_ENABLED } from '@/config'
+import { createHistory } from '@/apis/history'
+import { useAuth } from '@/composables/useAuth'
+import { useChatSession } from '@/composables/useChatSession'
+import { useUploader } from '@/composables/useUploader'
+import type { Attachment } from '@/types'
 
-const goFull = () => {
-  router.push({ path: '/full', query: { tab: 'qa' } })
+const router = useRouter()
+const chat = useChatSession()
+const uploader = useUploader({
+  chunkSize: 2 * 1024 * 1024,
+  concurrency: 2,
+  validation: { maxSize: 50 * 1024 * 1024 },
+})
+const { user, hasValidToken, autoLoading, autoError, autoLoginWithCookie } = useAuth()
+
+const autoLoginState = ref<'idle' | 'pending' | 'error' | 'success'>(
+  hasValidToken.value ? 'success' : 'idle',
+)
+const autoLoginPending = computed(() => autoLoading.value || autoLoginState.value === 'pending')
+const autoLoginErrorMessage = computed(
+  () => autoError.value || '请确认已在 OA 系统登录后刷新页面。',
+)
+const authStatus = computed<'idle' | 'pending' | 'error' | 'success'>(() => {
+  if (hasValidToken.value) return 'success'
+  if (autoLoginState.value === 'error') return 'error'
+  if (autoLoginPending.value) return 'pending'
+  return 'idle'
+})
+
+const chatEnabled = CHAT_FEATURE_ENABLED
+const draft = ref('')
+const historyFiles = ref<Attachment[]>([])
+const fileInputRef = ref<HTMLInputElement | null>(null)
+
+const uploadTasks = computed(() => uploader.tasks.value)
+const completedAttachments = computed(() =>
+  uploadTasks.value.filter((task) => task.status === 'success' && task.attachment),
+)
+const attachmentsForSend = computed(() =>
+  completedAttachments.value.map((task) => task.attachment!).filter(Boolean),
+)
+const pendingUploadTasks = computed(() =>
+  uploadTasks.value.filter((task) => task.status === 'pending' || task.status === 'uploading'),
+)
+const hasPendingUploads = computed(() => pendingUploadTasks.value.length > 0)
+const hasFailedUploads = computed(() => uploadTasks.value.some((task) => task.status === 'error'))
+
+const currentSessionId = computed(() => chat.historyId.value)
+const userDisplayName = computed(() => user.value?.name || user.value?.id || '同事')
+
+const attemptAutoLogin = async (options: { force?: boolean; silent?: boolean } = {}) => {
+  if (hasValidToken.value && !options.force) {
+    autoLoginState.value = 'success'
+    return true
+  }
+  if (autoLoginPending.value) {
+    return false
+  }
+  autoLoginState.value = 'pending'
+  try {
+    const profile = await autoLoginWithCookie({ force: options.force })
+    if (profile || hasValidToken.value) {
+      autoLoginState.value = 'success'
+      return true
+    }
+    autoLoginState.value = 'error'
+    if (!options.silent) {
+      ElMessage.error(autoLoginErrorMessage.value)
+    }
+    return false
+  } catch (error) {
+    autoLoginState.value = 'error'
+    if (!options.silent) {
+      const message = error instanceof Error ? error.message : autoLoginErrorMessage.value
+      ElMessage.error(message)
+    }
+    return false
+  }
 }
+
+const handleRetryLogin = (force = false) => {
+  void attemptAutoLogin({ force, silent: false })
+}
+
+const ensureHistory = async (): Promise<string | null> => {
+  if (chat.historyId.value) {
+    return chat.historyId.value
+  }
+  if (!hasValidToken.value) {
+    const success = await attemptAutoLogin({ silent: false })
+    if (!success) {
+      return null
+    }
+  }
+  try {
+    const created = await createHistory()
+    if (!created?.id) {
+      throw new Error('未获取到会话 ID')
+    }
+    chat.setHistoryId(created.id, { reset: true })
+    return created.id
+  } catch (error) {
+    console.error('[mini] failed to create history', error)
+    ElMessage.error('创建会话失败，请稍后重试')
+    return null
+  }
+}
+
+const handleNewSession = async () => {
+  uploader.clear()
+  historyFiles.value = []
+  chat.reset()
+  draft.value = ''
+  void ensureHistory()
+}
+
+const handleSubmit = async (value: string) => {
+  const text = value.trim()
+  if (!text) return
+  if (!chatEnabled) {
+    ElMessage.info('对话功能正在接入中，敬请期待')
+    return
+  }
+  if (!hasValidToken.value) {
+    const success = await attemptAutoLogin({ silent: false })
+    if (!success) return
+  }
+  if (hasPendingUploads.value) {
+    ElMessage.warning('附件正在上传，请稍后再试')
+    return
+  }
+  if (hasFailedUploads.value) {
+    ElMessage.error('存在上传失败的附件，请先处理后再发送')
+    return
+  }
+
+  const historyId = await ensureHistory()
+  if (!historyId) return
+
+  try {
+    await chat.sendMessage({
+      content: text,
+      attachments: attachmentsForSend.value,
+      historyId,
+    })
+    uploader.clear()
+    draft.value = ''
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '发送失败，请稍后重试'
+    ElMessage.error(message)
+  }
+}
+
+const handleExample = (question: string) => {
+  draft.value = question
+}
+
+const handleClear = () => {
+  draft.value = ''
+}
+
+const notifyUpcoming = () => {
+  ElMessage.info('功能即将上线')
+}
+
+const handlePickAttachment = () => {
+  if (!hasValidToken.value) {
+    ElMessage.warning('正在尝试登录，请稍后再上传附件')
+    void attemptAutoLogin({ silent: false })
+    return
+  }
+  fileInputRef.value?.click()
+}
+
+const handleFileChange = (event: Event) => {
+  if (!hasValidToken.value) {
+    ElMessage.warning('请先完成登录后再上传附件')
+    return
+  }
+  const target = event.target as HTMLInputElement | null
+  if (!target?.files?.length) return
+  uploader.addFiles(target.files)
+  target.value = ''
+}
+
+const handleRemoveAttachment = (taskId: string) => {
+  uploader.removeTask(taskId)
+}
+
+const showAttachmentDetail = () => {
+  ElMessage.info('附件详情请在完整界面查看')
+}
+
+const confirmDeleteHistoryAttachment = () => {
+  ElMessage.info('历史附件管理请在完整界面进行')
+}
+
+const inputDisabled = computed(
+  () => !hasValidToken.value || hasPendingUploads.value || chat.sending.value || chat.streaming.value,
+)
+
+const inputPlaceholder = computed(() => {
+  if (!chatEnabled) return '对话功能尚未开放'
+  if (!hasValidToken.value) return '正在连接登录信息…'
+  if (hasPendingUploads.value) return '附件上传中，请稍候…'
+  return '请输入您的问题，Enter 发送 / Shift+Enter 换行'
+})
+
+const submitLabel = computed(() => {
+  if (!chatEnabled) return '待上线'
+  if (!hasValidToken.value) return '登录中…'
+  if (hasPendingUploads.value) return '上传中…'
+  if (chat.sending.value || chat.streaming.value) return '生成中…'
+  return '发送'
+})
+
+const openFull = () => {
+  if (currentSessionId.value) {
+    router.push({ path: `/session/${currentSessionId.value}`, query: { tab: 'qa' } })
+  } else {
+    router.push({ path: '/full', query: { tab: 'qa' } })
+  }
+}
+
+const noop = () => {}
+
+watch(
+  hasValidToken,
+  (value) => {
+    if (value) {
+      autoLoginState.value = 'success'
+      void ensureHistory()
+    } else {
+      if (autoLoginState.value === 'success') {
+        autoLoginState.value = 'idle'
+      }
+      chat.reset()
+      uploader.clear()
+      draft.value = ''
+      historyFiles.value = []
+      void attemptAutoLogin({ silent: true })
+    }
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  void attemptAutoLogin({ silent: true })
+})
 </script>
 
 <style scoped>
 .mini-page {
-  min-height: 100vh;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100vh;
+  padding: 16px;
   background: var(--ai-app-bg);
 }
 
-.mini-tip {
-  margin-bottom: 16px;
+.mini-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mini-header__info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mini-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ai-text-primary);
+}
+
+.mini-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.mini-user {
+  margin: 0;
+  font-size: 12px;
   color: var(--ai-text-secondary);
+}
+
+.mini-status {
+  min-height: 0;
+}
+
+.mini-status__content {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.mini-file-input {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .mini-page {
+    padding: 12px;
+  }
+
+  .mini-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
 }
 </style>

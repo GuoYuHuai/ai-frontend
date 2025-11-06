@@ -30,6 +30,7 @@ export interface Attachment {
 export interface MessageContentSegment {
   type: 'text' | 'process' | 'think'
   content: string
+  info?: Record<string, unknown>
 }
 
 export interface Message {

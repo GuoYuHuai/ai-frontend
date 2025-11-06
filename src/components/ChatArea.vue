@@ -35,66 +35,116 @@
             v-for="message in messageList"
             :key="message.id"
             class="chat-message"
-            :class="[
-              `chat-message--${message.role}`,
-              { 'is-streaming': message.status === 'streaming', 'is-error': message.status === 'error' },
-            ]"
+            :class="messageClasses(message)"
           >
-            <div class="chat-message__meta">
-              <span class="chat-message__role">{{ roleLabel(message.role) }}</span>
-              <span class="chat-message__time">{{ formatRelativeTime(message.created) }}</span>
+            <div class="chat-message__avatar">
+              <span class="chat-message__avatar-text">{{ avatarLabel(message.role) }}</span>
             </div>
-            <div class="chat-message__content">
-              <template v-if="message.segments?.length">
-                <p
-                  v-for="(segment, index) in message.segments"
-                  :key="`${message.id}-segment-${index}`"
-                  class="chat-message__text"
-                  :class="segmentClass(segment)"
-                >
-                  {{ segment.content }}
-                </p>
-              </template>
-              <p v-else-if="message.content" class="chat-message__text">{{ message.content }}</p>
-              <div v-else-if="message.status === 'streaming'" class="chat-message__placeholder">
-                <el-icon class="chat-message__spinner"><Loading /></el-icon>
-                <span>正在生成回复…</span>
+            <div class="chat-message__body">
+              <header class="chat-message__meta">
+                <span class="chat-message__role">{{ roleLabel(message.role) }}</span>
+                <span class="chat-message__time">{{ formatRelativeTime(message.created) }}</span>
+              </header>
+              <div class="chat-message__bubble">
+                <template v-if="message.status === 'error'">
+                  <div class="chat-message__error">
+                    {{ message.meta?.error || '回复失败，请稍后重试' }}
+                  </div>
+                </template>
+                <template v-else>
+                  <div v-if="messageText(message)" class="chat-message__text">
+                    <p class="chat-message__paragraph">{{ messageText(message) }}</p>
+                  </div>
+                  <div
+                    v-else-if="message.role === 'assistant' && message.status === 'streaming'"
+                    class="chat-message__placeholder"
+                  >
+                    <el-icon class="chat-message__spinner"><Loading /></el-icon>
+                    <span>助手正在思考…</span>
+                  </div>
+                  <div v-else-if="message.content" class="chat-message__text">
+                    <p class="chat-message__paragraph">{{ message.content }}</p>
+                  </div>
+                </template>
+
+                <ul v-if="message.attachments?.length" class="chat-message__attachments">
+                  <li
+                    v-for="attachment in message.attachments"
+                    :key="attachment.file_id"
+                    class="chat-message__attachment"
+                  >
+                    <div class="chat-message__attachment-icon">
+                      <el-icon><Paperclip /></el-icon>
+                    </div>
+                    <div class="chat-message__attachment-info">
+                      <span class="chat-message__attachment-name">{{ attachment.filename }}</span>
+                      <span class="chat-message__attachment-size">{{ formatFileSize(attachment.size) }}</span>
+                    </div>
+                    <el-button
+                      text
+                      type="primary"
+                      size="small"
+                      :loading="downloadingId === attachment.file_id"
+                      @click.stop="downloadAttachment(attachment.file_id, attachment.filename)"
+                    >
+                      <el-icon class="chat-message__download-icon"><Download /></el-icon>
+                      下载
+                    </el-button>
+                  </li>
+                </ul>
+
+                <ul v-if="message.references?.length" class="chat-message__references">
+                  <li
+                    v-for="(reference, index) in message.references"
+                    :key="`${message.id}-ref-${index}`"
+                    class="chat-message__reference"
+                  >
+                    <span class="chat-message__ref-source">{{ reference.source }}</span>
+                    <span v-if="reference.snippet" class="chat-message__ref-snippet">{{ reference.snippet }}</span>
+                  </li>
+                </ul>
+
+                <div v-if="hasDetails(message)" class="chat-message__details">
+                  <button
+                    type="button"
+                    :class="['chat-message__details-toggle', { 'is-expanded': detailsExpanded(message.id) }]"
+                    @click="toggleDetails(message.id)"
+                  >
+                    <el-icon class="chat-message__details-icon"><CaretRight /></el-icon>
+                    <span>{{ detailsExpanded(message.id) ? '收起思考过程' : '查看思考过程' }}</span>
+                  </button>
+                  <transition name="chat-details">
+                    <div v-if="detailsExpanded(message.id)" class="chat-message__details-body">
+                      <div v-if="processSegments(message).length" class="chat-message__process">
+                        <h5 class="chat-message__details-title">执行进度</h5>
+                        <ul class="chat-message__process-list">
+                          <li
+                            v-for="(segment, index) in processSegments(message)"
+                            :key="`${message.id}-process-${index}`"
+                            class="chat-message__process-item"
+                          >
+                            <div class="chat-message__process-text">{{ segment.content }}</div>
+                            <el-progress
+                              v-if="segmentProgress(segment) !== null"
+                              :percentage="segmentProgress(segment)"
+                              :stroke-width="4"
+                              :show-text="false"
+                            />
+                          </li>
+                        </ul>
+                      </div>
+                      <div v-if="thinkSegments(message).length" class="chat-message__think">
+                        <h5 class="chat-message__details-title">思考</h5>
+                        <pre
+                          v-for="(segment, index) in thinkSegments(message)"
+                          :key="`${message.id}-think-${index}`"
+                          class="chat-message__think-text"
+                        >{{ segment.content }}</pre>
+                      </div>
+                    </div>
+                  </transition>
+                </div>
               </div>
-              <div v-else-if="message.status === 'error'" class="chat-message__placeholder">回复失败</div>
-            </div>
-            <ul v-if="message.attachments?.length" class="chat-message__attachments">
-              <li
-                v-for="attachment in message.attachments"
-                :key="attachment.file_id"
-                class="chat-message__attachment"
-              >
-                <el-icon><Paperclip /></el-icon>
-                <span class="chat-message__attachment-name">{{ attachment.filename }}</span>
-                <span class="chat-message__attachment-size">{{ formatFileSize(attachment.size) }}</span>
-                <el-button
-                  text
-                  type="primary"
-                  size="small"
-                  :loading="downloadingId === attachment.file_id"
-                  @click.stop="downloadAttachment(attachment.file_id, attachment.filename)"
-                >
-                  <el-icon class="chat-message__download-icon"><Download /></el-icon>
-                  下载
-                </el-button>
-              </li>
-            </ul>
-            <ul v-if="message.references?.length" class="chat-message__references">
-              <li
-                v-for="(reference, index) in message.references"
-                :key="`${message.id}-ref-${index}`"
-                class="chat-message__reference"
-              >
-                <span class="chat-message__ref-source">{{ reference.source }}</span>
-                <span v-if="reference.snippet" class="chat-message__ref-snippet">{{ reference.snippet }}</span>
-              </li>
-            </ul>
-            <div v-if="message.status === 'error' && message.meta?.error" class="chat-message__error">
-              {{ message.meta.error }}
             </div>
           </article>
         </div>
@@ -209,7 +259,7 @@
 </template>
 
 <script setup lang="ts">
-import { Close, Download, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
+import { CaretRight, Close, Download, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, ref, toValue, watch, type MaybeRef } from 'vue'
 
@@ -285,10 +335,57 @@ const downloadAttachment = async (fileId: string, filename: string) => {
   }
 }
 
-const segmentClass = (segment: MessageContentSegment) => ({
-  'chat-message__text--process': segment.type === 'process',
-  'chat-message__text--think': segment.type === 'think',
+const expandedDetails = ref<Record<string, boolean>>({})
+
+const messageClasses = (message: ChatMessage) => ({
+  [`chat-message--${message.role}`]: true,
+  'is-streaming': message.status === 'streaming',
+  'is-error': message.status === 'error',
 })
+
+const avatarLabel = (role: ChatMessage['role']) => {
+  if (role === 'user') return '我'
+  if (role === 'assistant') return 'AI'
+  return 'T'
+}
+
+const filterSegmentsByType = (message: ChatMessage, type: MessageContentSegment['type']) =>
+  (message.segments ?? []).filter(
+    (segment) =>
+      segment.type === type && typeof segment.content === 'string' && segment.content.trim().length > 0,
+  )
+
+const textSegments = (message: ChatMessage) => filterSegmentsByType(message, 'text')
+const processSegments = (message: ChatMessage) => filterSegmentsByType(message, 'process')
+const thinkSegments = (message: ChatMessage) => filterSegmentsByType(message, 'think')
+
+const messageText = (message: ChatMessage) => {
+  const segments = textSegments(message)
+  if (segments.length) {
+    return segments.map((segment) => segment.content).join('')
+  }
+  return message.content ?? ''
+}
+
+const hasDetails = (message: ChatMessage) => {
+  if (message.role !== 'assistant') return false
+  return Boolean(processSegments(message).length || thinkSegments(message).length)
+}
+
+const detailsExpanded = (id: string) => Boolean(expandedDetails.value[id])
+
+const toggleDetails = (id: string) => {
+  expandedDetails.value = { ...expandedDetails.value, [id]: !expandedDetails.value[id] }
+}
+
+const segmentProgress = (segment: MessageContentSegment): number | null => {
+  const raw = segment.info?.process
+  const value =
+    typeof raw === 'number' ? raw : typeof raw === 'string' ? Number.parseFloat(raw) : Number.NaN
+  if (!Number.isFinite(value)) return null
+  const normalized = Math.min(100, Math.max(0, value))
+  return Math.round(normalized)
+}
 
 const headerTitle = computed(() => {
   switch (props.tab) {
@@ -368,6 +465,19 @@ watch(
   () => messageList.value.length,
   () => {
     nextTick(scrollToBottom)
+  },
+)
+
+watch(
+  () => messageList.value.map((message) => message.id),
+  (ids) => {
+    const next: Record<string, boolean> = {}
+    ids.forEach((id) => {
+      if (expandedDetails.value[id]) {
+        next[id] = true
+      }
+    })
+    expandedDetails.value = next
   },
 )
 
@@ -452,37 +562,64 @@ watch(
 .chat-area__conversation {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
+  padding: 0 8px 12px;
 }
 
 .chat-message {
   display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.chat-message--user {
+  flex-direction: row-reverse;
+}
+
+.chat-message__avatar {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 14px;
+  background: rgba(51, 112, 255, 0.16);
+  color: var(--ai-brand-primary);
+}
+
+.chat-message--user .chat-message__avatar {
+  background: var(--ai-brand-primary);
+  color: #fff;
+}
+
+.chat-message__avatar-text {
+  pointer-events: none;
+}
+
+.chat-message__body {
+  display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border-radius: 12px;
-  background: var(--ai-surface-muted);
-  border: 1px solid transparent;
+  gap: 8px;
+  max-width: min(720px, calc(100% - 48px));
 }
 
-.chat-message--assistant {
-  background: rgba(71, 85, 105, 0.08);
-}
-
-.chat-message.is-streaming {
-  border-color: rgba(59, 130, 246, 0.4);
-}
-
-.chat-message.is-error {
-  border-color: rgba(244, 63, 94, 0.4);
+.chat-message--user .chat-message__body {
+  align-items: flex-end;
 }
 
 .chat-message__meta {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   font-size: 12px;
   color: var(--ai-text-tertiary);
+}
+
+.chat-message--user .chat-message__meta {
+  justify-content: flex-end;
 }
 
 .chat-message__role {
@@ -490,31 +627,39 @@ watch(
   color: var(--ai-text-secondary);
 }
 
-.chat-message__content {
-  font-size: 14px;
-  line-height: 1.7;
+.chat-message--user .chat-message__role {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.chat-message__bubble {
+  width: 100%;
+  background: var(--ai-surface);
+  border-radius: 18px;
+  padding: 16px 20px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
   color: var(--ai-text-primary);
-  white-space: pre-wrap;
+}
+
+.chat-message--assistant .chat-message__bubble {
+  background: var(--ai-surface);
+}
+
+.chat-message--user .chat-message__bubble {
+  background: var(--ai-brand-primary);
+  color: #fff;
+  box-shadow: 0 10px 28px rgba(51, 112, 255, 0.28);
 }
 
 .chat-message__text {
   margin: 0;
+  font-size: 14px;
+  line-height: 1.75;
+  color: inherit;
 }
 
-.chat-message__text + .chat-message__text {
-  margin-top: 6px;
-}
-
-.chat-message__text--process {
-  color: var(--ai-text-secondary);
-}
-
-.chat-message__text--think {
-  color: var(--ai-text-secondary);
-  font-style: italic;
-  background: rgba(59, 130, 246, 0.12);
-  border-radius: 8px;
-  padding: 6px 8px;
+.chat-message__paragraph {
+  margin: 0;
+  white-space: pre-wrap;
 }
 
 .chat-message__placeholder {
@@ -524,6 +669,10 @@ watch(
   color: var(--ai-text-secondary);
 }
 
+.chat-message--user .chat-message__placeholder {
+  color: rgba(255, 255, 255, 0.85);
+}
+
 .chat-message__spinner {
   animation: chat-spin 1s linear infinite;
 }
@@ -531,19 +680,56 @@ watch(
 .chat-message__attachments,
 .chat-message__references {
   list-style: none;
-  margin: 0;
+  margin: 16px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
 }
 
 .chat-message__attachment {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--ai-surface-muted);
   color: var(--ai-text-secondary);
+}
+
+.chat-message--user .chat-message__attachment {
+  background: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.chat-message__attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ai-brand-primary);
+}
+
+.chat-message--user .chat-message__attachment-icon {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.chat-message__attachment-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-message__attachment-name {
+  font-weight: 600;
+}
+
+.chat-message__attachment-size {
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message--user .chat-message__attachment-size {
+  color: rgba(255, 255, 255, 0.7);
 }
 
 .chat-message__attachment :deep(.el-button) {
@@ -554,23 +740,18 @@ watch(
   font-size: 12px;
 }
 
-.chat-message__attachment-name {
-  font-weight: 500;
+.chat-message--user .chat-message__attachment :deep(.el-button) {
+  color: rgba(255, 255, 255, 0.9);
 }
 
-.chat-message__attachment-size {
-  color: var(--ai-text-tertiary);
+.chat-message__references {
+  border-left: 2px solid rgba(148, 163, 184, 0.3);
+  padding-left: 12px;
 }
 
 .chat-message__reference {
   font-size: 12px;
   color: var(--ai-text-secondary);
-  border-left: 2px solid rgba(148, 163, 184, 0.4);
-  padding-left: 10px;
-}
-
-.chat-message__ref-source {
-  font-weight: 600;
 }
 
 .chat-message__ref-snippet {
@@ -579,9 +760,112 @@ watch(
   color: var(--ai-text-tertiary);
 }
 
-.chat-message__error {
+.chat-message__details {
+  margin-top: 16px;
+}
+
+.chat-message__details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
+  color: var(--ai-text-tertiary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+.chat-message--user .chat-message__details-toggle {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.chat-message__details-toggle:focus-visible {
+  outline: 2px solid var(--ai-brand-primary);
+  outline-offset: 4px;
+}
+
+.chat-message__details-icon {
+  transition: transform 0.2s ease;
+}
+
+.chat-message__details-toggle.is-expanded .chat-message__details-icon {
+  transform: rotate(90deg);
+}
+
+.chat-message__details-body {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--ai-text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chat-message--user .chat-message__details-body {
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.chat-message__details-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chat-message__process-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-message__process-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-message__process-text {
+  font-size: 12px;
+  color: inherit;
+}
+
+.chat-message__think-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  background: rgba(255, 255, 255, 0.6);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--ai-text-secondary);
+}
+
+.chat-message--user .chat-message__think-text {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.chat-message__error {
+  font-size: 13px;
+  font-weight: 500;
   color: #ef4444;
+}
+
+.chat-details-enter-active,
+.chat-details-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.chat-details-enter-from,
+.chat-details-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .chat-area__panel {
