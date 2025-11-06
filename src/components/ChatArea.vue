@@ -374,20 +374,45 @@ const avatarLabel = (role: ChatMessage['role']) => {
   return 'T'
 }
 
+const segmentKey = (
+  segment: MessageContentSegment,
+  type: MessageContentSegment['type'],
+  normalizedContent: string,
+) => {
+  const rawId = segment.info?.id
+  if (typeof rawId === 'string' && rawId.trim()) {
+    return `${type}:${rawId.trim()}`
+  }
+  if (typeof rawId === 'number' && Number.isFinite(rawId)) {
+    return `${type}:${rawId}`
+  }
+  return `${type}:${normalizedContent}`
+}
+
+const normalizeSegmentContent = (value: string) => value.replace(/\s+/g, ' ').trim()
+
 const filterSegmentsByType = (message: ChatMessage, type: MessageContentSegment['type']) => {
   const segments = message.segments ?? []
   const filtered: MessageContentSegment[] = []
+  const indexByKey = new Map<string, number>()
   segments.forEach((segment) => {
     if (segment.type !== type) return
     if (typeof segment.content !== 'string') return
-    const content = segment.content
-    if (!content.trim().length) return
-    const last = filtered[filtered.length - 1]
-    if (last && last.content === content) {
-      last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
+    const content = normalizeSegmentContent(segment.content)
+    if (!content.length) return
+    const key = segmentKey(segment, type, content)
+    const existingIndex = indexByKey.get(key)
+    if (existingIndex != null) {
+      const existing = filtered[existingIndex]
+      if (existing) {
+        existing.content = content
+        existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
+      }
       return
     }
-    filtered.push({ ...segment, content })
+    const record: MessageContentSegment = { ...segment, content }
+    filtered.push(record)
+    indexByKey.set(key, filtered.length - 1)
   })
   return filtered
 }
