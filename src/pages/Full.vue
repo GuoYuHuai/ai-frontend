@@ -21,23 +21,35 @@
       <main class="full-main">
         <section class="full-auth-banner">
           <el-alert
-            v-if="!hasValidToken"
-            type="warning"
+            v-if="authStatus === 'error'"
+            type="error"
             show-icon
-            title="需要兑换 OTT 才能访问后端接口"
+            :closable="false"
+            title="登录失败，无法访问智能助手"
           >
             <template #default>
               <div class="full-auth-banner__content">
-                <span>请点击按钮输入 OA 系统发放的一次性票据（OTT），以换取访问令牌。</span>
-                <el-button size="small" type="primary" @click="openOttDialog">输入 OTT</el-button>
+                <span>{{ autoLoginErrorMessage }}</span>
+                <el-button size="small" type="primary" :loading="autoLoginPending" @click="handleRetryLogin">
+                  重新登录
+                </el-button>
               </div>
             </template>
           </el-alert>
-          <div v-else class="full-auth-status">
+          <el-alert
+            v-else-if="authStatus === 'pending'"
+            type="info"
+            show-icon
+            :closable="false"
+            title="正在连接 OA 单点登录..."
+          />
+          <div v-else-if="hasValidToken" class="full-auth-status">
             <span class="full-auth-status__text">
               已登录：<strong>{{ user?.name || user?.id || '未知用户' }}</strong>
             </span>
-            <el-button size="small" text @click="openOttDialog">重新兑换</el-button>
+            <el-button size="small" text :loading="autoLoginPending" @click="handleRetryLogin(true)">
+              重新登录
+            </el-button>
             <el-button size="small" text type="danger" @click="handleLogout">退出</el-button>
           </div>
         </section>
@@ -94,16 +106,6 @@
         />
       </div>
     </el-drawer>
-    <el-dialog v-model="ottDialogVisible" title="兑换 OTT" width="420px">
-      <p class="full-ott-tip">请粘贴 OA 提供的一次性票据（OTT），系统会自动兑换访问令牌。</p>
-      <el-input v-model="ottValue" placeholder="请输入 OTT" />
-      <template #footer>
-        <el-button @click="closeOttDialog">取消</el-button>
-        <el-button type="primary" :loading="redeemingOtt" @click="handleRedeemOtt">
-          兑换
-        </el-button>
-      </template>
-    </el-dialog>
     <el-dialog
       v-model="fileDetailDialogVisible"
       :title="`附件详情：${fileDetailName || ''}`"
@@ -189,16 +191,60 @@ const route = useRoute()
 const sessionStore = useSessionStore()
 const uiStore = useUIStore()
 const chat = useChatSession()
-const { user, hasValidToken, loginWithOtt, logout } = useAuth()
+const { user, hasValidToken, autoLoading, autoError, autoLoginWithCookie, logout } = useAuth()
 const uploader = useUploader({
   chunkSize: 2 * 1024 * 1024,
   concurrency: 2,
   validation: { maxSize: 50 * 1024 * 1024 },
 })
 const chatEnabled = CHAT_FEATURE_ENABLED
-const ottDialogVisible = ref(false)
-const ottValue = ref('')
-const redeemingOtt = ref(false)
+const autoLoginState = ref<'idle' | 'pending' | 'error' | 'success'>(
+  hasValidToken.value ? 'success' : 'idle',
+)
+const autoLoginPending = computed(() => autoLoading.value || autoLoginState.value === 'pending')
+const autoLoginErrorMessage = computed(
+  () => autoError.value || '请确认已在 OA 系统登录后刷新页面。',
+)
+const authStatus = computed<'idle' | 'pending' | 'error' | 'success'>(() => {
+  if (hasValidToken.value) return 'success'
+  if (autoLoginState.value === 'error') return 'error'
+  if (autoLoginPending.value) return 'pending'
+  return 'idle'
+})
+
+const attemptAutoLogin = async (options: { force?: boolean; silent?: boolean } = {}) => {
+  if (hasValidToken.value && !options.force) {
+    autoLoginState.value = 'success'
+    return true
+  }
+  if (autoLoginPending.value) {
+    return false
+  }
+  autoLoginState.value = 'pending'
+  try {
+    const profile = await autoLoginWithCookie({ force: options.force })
+    if (profile || hasValidToken.value) {
+      autoLoginState.value = 'success'
+      return true
+    }
+    autoLoginState.value = 'error'
+    if (!options.silent) {
+      ElMessage.error(autoLoginErrorMessage.value)
+    }
+    return false
+  } catch (error) {
+    autoLoginState.value = 'error'
+    if (!options.silent) {
+      const message = error instanceof Error ? error.message : autoLoginErrorMessage.value
+      ElMessage.error(message)
+    }
+    return false
+  }
+}
+
+const handleRetryLogin = (force = false) => {
+  void attemptAutoLogin({ force, silent: false })
+}
 const historyFiles = ref<Attachment[]>([])
 const fileDetailDialogVisible = ref(false)
 const fileDetailLoading = ref(false)
@@ -466,9 +512,11 @@ const loadHistoryDetail = async (id: string) => {
 
 const createAndActivateHistory = async (): Promise<string | null> => {
   if (!hasValidToken.value) {
-    ElMessage.warning('请先兑换 OTT 登录后再创建会话')
-    ottDialogVisible.value = true
-    return null
+    const success = await attemptAutoLogin({ silent: false })
+    if (!success) {
+      ElMessage.warning('请先在 OA 系统完成登录后再创建会话')
+      return null
+    }
   }
   try {
     const created = await createHistory()
@@ -587,14 +635,20 @@ watch(
 watch(
   hasValidToken,
   (value) => {
-    if (!value) {
-      ottDialogVisible.value = true
+    if (value) {
+      autoLoginState.value = 'success'
+      if (!historiesInitialized.value) {
+        void loadHistoryList()
+      }
+    } else {
+      if (autoLoginState.value === 'success') {
+        autoLoginState.value = 'idle'
+      }
       historiesInitialized.value = false
       sessionStore.setSessions([])
       chat.reset()
       applyHistoryAttachments([])
-    } else if (!historiesInitialized.value) {
-      void loadHistoryList()
+      void attemptAutoLogin({ silent: true })
     }
   },
   { immediate: true },
@@ -603,15 +657,6 @@ watch(
 const sessions = computed(() => sessionStore.sessions)
 
 const draft = ref('')
-
-const openOttDialog = () => {
-  ottDialogVisible.value = true
-}
-
-const closeOttDialog = () => {
-  ottDialogVisible.value = false
-  ottValue.value = ''
-}
 
 const uploadTasks = computed<UploadTask[]>(() => uploader.tasks.value)
 const completedAttachments = computed(() =>
@@ -633,6 +678,7 @@ const hasFailedUploads = computed(() => failedUploadTasks.value.length > 0)
 const inputDisabled = computed(
   () =>
     currentTab.value !== 'qa' ||
+    !hasValidToken.value ||
     hasPendingUploads.value ||
     chat.sending.value ||
     chat.streaming.value,
@@ -654,6 +700,7 @@ const inputPlaceholder = computed(() => {
 const submitLabel = computed(() => {
   if (currentTab.value !== 'qa') return '待上线'
   if (!chatEnabled) return '待接入'
+  if (!hasValidToken.value) return '登录中…'
   if (hasPendingUploads.value) return '上传中…'
   if (chat.sending.value || chat.streaming.value) return '生成中…'
   return '发送'
@@ -668,6 +715,7 @@ const updateWidth = () => {
 onMounted(() => {
   updateWidth()
   window.addEventListener('resize', updateWidth)
+  void attemptAutoLogin({ silent: true })
 })
 
 onBeforeUnmount(() => {
@@ -711,8 +759,14 @@ const handleSessionSelect = (targetSessionId: string) => {
 
 const ensureAuthenticated = () => {
   if (hasValidToken.value) return true
-  ElMessage.warning('请先兑换 OTT 登录后再执行该操作')
-  ottDialogVisible.value = true
+  if (!autoLoginPending.value) {
+    void attemptAutoLogin({ silent: false })
+  }
+  const message =
+    authStatus.value === 'error'
+      ? '登录失败，请点击上方重新登录后重试'
+      : '正在尝试登录，请稍后再试'
+  ElMessage.warning(message)
   return false
 }
 
@@ -890,34 +944,6 @@ const clearDraftAndUploads = () => {
   }
 }
 
-const handleRedeemOtt = async () => {
-  const value = ottValue.value.trim()
-  if (!value) {
-    ElMessage.warning('请输入 OTT')
-    return
-  }
-  redeemingOtt.value = true
-  try {
-    const profile = await loginWithOtt(value)
-    const displayName = profile?.name || profile?.id || '已登录'
-    ElMessage.success(`已登录：${displayName}`)
-    chat.reset()
-    applyHistoryAttachments([])
-    clearDraftAndUploads()
-    historiesInitialized.value = false
-    await loadHistoryList()
-    if (sessionId.value) {
-      await loadHistoryDetail(sessionId.value)
-    }
-    closeOttDialog()
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '兑换失败'
-    ElMessage.error(message)
-  } finally {
-    redeemingOtt.value = false
-  }
-}
-
 const handleLogout = () => {
   logout()
   chat.reset()
@@ -929,9 +955,10 @@ const handleLogout = () => {
   historiesInitialized.value = false
   historyDetailLoading.value = false
   latestHistoryDetailId.value = null
+  autoLoginState.value = 'idle'
   ElMessage.success('已退出登录')
-  ottDialogVisible.value = true
   router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
+  void attemptAutoLogin({ silent: true })
 }
 
 const handleNewSession = async () => {
@@ -951,17 +978,13 @@ const handleExample = (question: string) => {
 }
 
 const handlePickAttachment = () => {
-  if (!hasValidToken.value) {
-    ElMessage.warning('请先兑换 OTT 登录后再上传附件')
-    ottDialogVisible.value = true
-    return
-  }
+  if (!ensureAuthenticated()) return
   fileInputRef.value?.click()
 }
 
 const handleFileChange = (event: Event) => {
   if (!hasValidToken.value) {
-    ElMessage.warning('请先兑换 OTT 登录后再上传附件')
+    ElMessage.warning('请先完成登录后再上传附件')
     return
   }
   const target = event.target as HTMLInputElement | null
@@ -1029,9 +1052,7 @@ const handleSubmit = async (value: string) => {
     return
   }
   if (!hasValidToken.value) {
-    ElMessage.warning('请先兑换 OTT 登录后再发送消息')
-    ottDialogVisible.value = true
-    return
+    if (!ensureAuthenticated()) return
   }
   if (hasPendingUploads.value) {
     ElMessage.warning('附件正在上传，请稍候再试')
@@ -1134,12 +1155,6 @@ const handleSearch = (keyword: string) => {
 
 .full-auth-status__text strong {
   margin-left: 4px;
-}
-
-.full-ott-tip {
-  margin-bottom: 12px;
-  font-size: 13px;
-  color: var(--ai-text-secondary);
 }
 
 .full-sidebar {

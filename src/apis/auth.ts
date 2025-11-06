@@ -1,4 +1,4 @@
-import type { AxiosResponse } from 'axios'
+import axios, { type AxiosResponse } from 'axios'
 
 import type { UserProfile } from '@/types'
 import { http } from '@/utils/http'
@@ -14,8 +14,21 @@ export interface RedeemOttResponse {
   user: UserProfile
 }
 
+export interface IssueOttResponse {
+  ott: string
+  expires_in?: number
+}
+
 export const redeemOtt = async (payload: RedeemOttPayload): Promise<RedeemOttResponse> => {
   const response: AxiosResponse<RedeemOttResponse> = await http.post('/auth/redeem', payload)
+  return response.data
+}
+
+export const issueOtt = async (): Promise<IssueOttResponse> => {
+  const response: AxiosResponse<IssueOttResponse> = await axios.get(
+    'http://168.10.11.24:8443/oa/api/sso/ott/issue',
+    { withCredentials: true },
+  )
   return response.data
 }
 
