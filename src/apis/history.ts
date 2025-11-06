@@ -13,6 +13,7 @@ export interface HistoryListResponse {
   total?: number
   page?: number
   page_size?: number
+  pages?: number
 }
 
 export const fetchHistoryList = async (

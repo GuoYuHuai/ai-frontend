@@ -14,7 +14,7 @@
         </template>
       </el-input>
     </header>
-    <div class="history-list__content">
+    <div ref="scrollContainer" class="history-list__content" @scroll="handleScroll">
       <el-skeleton v-if="loading" animated :rows="6" />
       <template v-else>
         <div v-if="!groups.length" class="history-list__empty">
@@ -71,6 +71,8 @@
             </ul>
           </section>
         </div>
+        <div v-if="loadingMore" class="history-list__loading">正在加载更多…</div>
+        <div v-else-if="hasMore" class="history-list__load-tip">向下滚动以加载更多</div>
       </template>
     </div>
   </section>
@@ -102,6 +104,8 @@ const TAB_LABELS: Record<TabKey, string> = {
 const props = defineProps<{
   sessions: SessionItem[]
   loading?: boolean
+  loadingMore?: boolean
+  hasMore?: boolean
   activeSessionId?: string | null
 }>()
 
@@ -111,9 +115,11 @@ const emit = defineEmits<{
   (event: 'search', keyword: string): void
   (event: 'rename', sessionId: string): void
   (event: 'delete', sessionId: string): void
+  (event: 'load-more'): void
 }>()
 
 const keyword = ref('')
+const scrollContainer = ref<HTMLElement | null>(null)
 
 const filteredSessions = computed(() => {
   if (!keyword.value) return props.sessions
@@ -142,6 +148,17 @@ const emitSearch = () => {
   emit('search', keyword.value)
 }
 
+const SCROLL_TRIGGER_OFFSET = 48
+
+const handleScroll = (event: Event) => {
+  const target = (event.target as HTMLElement) || scrollContainer.value
+  if (!target) return
+  if (props.loading || props.loadingMore || !props.hasMore) return
+  if (target.scrollHeight - target.scrollTop - target.clientHeight <= SCROLL_TRIGGER_OFFSET) {
+    emit('load-more')
+  }
+}
+
 watch(
   () => props.sessions,
   () => {
@@ -154,6 +171,8 @@ watch(
 const tabLabel = (tab: TabKey) => TAB_LABELS[tab]
 
 const defaultTitle = (tab: TabKey) => (tab === 'qa' ? DEFAULT_SESSION_TITLE : `${TAB_LABELS[tab]}会话`)
+
+const hasMore = computed(() => Boolean(props.hasMore))
 </script>
 
 <style scoped>
@@ -177,6 +196,14 @@ const defaultTitle = (tab: TabKey) => (tab === 'qa' ? DEFAULT_SESSION_TITLE : `$
   flex: 1;
   overflow: auto;
   padding-right: 4px;
+}
+
+.history-list__loading,
+.history-list__load-tip {
+  padding: 12px 8px 0;
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+  text-align: center;
 }
 
 .history-list__groups {

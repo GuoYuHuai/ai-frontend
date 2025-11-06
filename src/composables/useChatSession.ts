@@ -101,73 +101,111 @@ const transformHistoryMessage = (record: HistoryMessagePayload): ChatMessage => 
   }
 }
 
-const longestCommonPrefixLength = (a: string, b: string): number => {
-  const minLength = Math.min(a.length, b.length)
-  let index = 0
-  while (index < minLength && a[index] === b[index]) {
-    index += 1
+const longestOverlap = (source: string, target: string): number => {
+  const maxLength = Math.min(source.length, target.length)
+  for (let length = maxLength; length > 0; length -= 1) {
+    if (source.slice(-length) === target.slice(0, length)) {
+      return length
+    }
   }
-  return index
+  return 0
 }
 
-const mergeSegments = (target: ChatMessage, incoming: MessageContentSegment[]) => {
-  if (!incoming.length) return
-  target.segments = target.segments ?? []
+const mergeTextContent = (existing: string, incoming: string): string => {
+  if (!existing) return incoming
+  if (!incoming) return existing
+  if (incoming === existing) return existing
+  if (incoming.startsWith(existing)) return incoming
+  if (existing.startsWith(incoming)) return existing
+  const overlap = longestOverlap(existing, incoming)
+  if (overlap > 0) {
+    return existing + incoming.slice(overlap)
+  }
+  return existing + incoming
+}
 
-  incoming.forEach((segment) => {
-    if (!segment.content) return
-    const segments = target.segments as MessageContentSegment[]
-    const last = segments[segments.length - 1]
+const findLastIndexOfType = (
+  segments: MessageContentSegment[],
+  type: MessageContentSegment['type'],
+): number => {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (segments[index]?.type === type) {
+      return index
+    }
+  }
+  return -1
+}
+
+const normalizeSegmentSequence = (segments: MessageContentSegment[]): MessageContentSegment[] => {
+  const result: MessageContentSegment[] = []
+
+  segments.forEach((segment) => {
+    if (!segment || typeof segment.content !== 'string') return
+    const content = segment.content
+    if (!content.trim().length) return
 
     if (segment.type === 'process') {
-      const lastProcessIndex = [...segments]
+      const lastProcessIndex = [...result]
         .map((item, index) => ({ item, index }))
         .reverse()
         .find((entry) => entry.item.type === 'process')?.index
       if (lastProcessIndex != null) {
-        const existing = segments[lastProcessIndex]
-        if (existing.type === 'process') {
-          if (
-            segment.content === existing.content ||
+        const existing = result[lastProcessIndex]
+        if (
+          existing.type === 'process' &&
+          (segment.content === existing.content ||
             segment.content.startsWith(existing.content) ||
-            existing.content.startsWith(segment.content)
-          ) {
-            existing.content = segment.content
-            existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
-            return
-          }
+            existing.content.startsWith(segment.content))
+        ) {
+          existing.content = segment.content
+          existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
+          return
         }
       }
-      segments.push({ ...segment })
+      result.push({ ...segment })
       return
     }
 
-    if (last && last.type === segment.type) {
-      const existingContent = last.content
-      const incomingContent = segment.content
-      if (incomingContent === existingContent) {
-        last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
-        return
-      }
-      if (incomingContent.startsWith(existingContent)) {
-        last.content = incomingContent
-      } else if (existingContent.startsWith(incomingContent)) {
-        // ignore shorter rollback frames
+    if (segment.type === 'think') {
+      const targetIndex = findLastIndexOfType(result, 'think')
+      if (targetIndex >= 0) {
+        const existing = result[targetIndex]
+        existing.content = mergeTextContent(existing.content, segment.content)
+        existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
       } else {
-        const prefixLength = longestCommonPrefixLength(existingContent, incomingContent)
-        if (prefixLength > 0) {
-          last.content = incomingContent
-        } else {
-          last.content = existingContent + incomingContent
-        }
+        result.push({ ...segment })
       }
-      last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
-    } else {
-      segments.push({ ...segment })
+      return
     }
+
+    if (segment.type === 'text') {
+      const targetIndex = findLastIndexOfType(result, 'text')
+      if (targetIndex >= 0) {
+        const existing = result[targetIndex]
+        existing.content = mergeTextContent(existing.content, segment.content)
+        existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
+      } else {
+        result.push({ ...segment })
+      }
+      return
+    }
+
+    result.push({ ...segment })
   })
 
-  target.content = flattenSegments(target.segments!)
+  return result
+}
+
+const mergeSegments = (target: ChatMessage, incoming: MessageContentSegment[]) => {
+  if (!incoming.length) return
+  const existing = Array.isArray(target.segments) ? target.segments : []
+  const combined = [
+    ...existing.map((segment) => ({ ...segment })),
+    ...incoming.map((segment) => ({ ...segment })),
+  ]
+  const normalized = normalizeSegmentSequence(combined)
+  target.segments = normalized
+  target.content = flattenSegments(normalized)
 }
 
 interface SendMessagePayload {
