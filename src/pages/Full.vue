@@ -82,11 +82,15 @@
           :disabled="inputDisabled"
           :placeholder="inputPlaceholder"
           :submit-label="submitLabel"
+          :streaming="chat.streaming.value"
+          :stopping="chat.isCancelling.value"
+          :can-stop="chat.canStop.value"
           @submit="handleSubmit"
           @pick-attachment="handlePickAttachment"
           @toggle-language="notifyLanguage"
           @start-voice="notifyVoice"
           @clear="handleClear"
+          @stop="handleStop"
         />
         <input ref="fileInputRef" class="full-file-input" type="file" multiple @change="handleFileChange" />
       </main>
@@ -496,18 +500,31 @@ watch(
   { immediate: false },
 )
 
-const mapHistoryToSession = (item: HistoryLike): SessionItem => {
+const mapHistoryToSession = (item: HistoryLike, existing?: SessionItem | null): SessionItem => {
   const created = coerceIsoString(item.created_at)
   const updatedSource = item.updated_at ?? item.created_at ?? created
   const updated = coerceIsoString(updatedSource)
-  const rawName = typeof item.name === 'string' ? item.name : ''
-  const title = shouldUseDefaultTitle(rawName) ? DEFAULT_SESSION_TITLE : rawName.trim()
+  const rawName = typeof item.name === 'string' ? item.name.trim() : ''
+  const existingTitle = existing?.title?.trim() ?? ''
+  let title: string
+
+  if (!rawName) {
+    title = existingTitle || DEFAULT_SESSION_TITLE
+  } else if (shouldUseDefaultTitle(rawName) && existingTitle && !shouldUseDefaultTitle(existingTitle)) {
+    title = existingTitle
+  } else if (shouldUseDefaultTitle(rawName)) {
+    title = DEFAULT_SESSION_TITLE
+  } else {
+    title = rawName
+  }
+
   return {
     session_id: item.id,
     title,
-    tab: 'qa',
-    created,
+    tab: existing?.tab ?? 'qa',
+    created: existing?.created ?? created,
     last_active: updated,
+    favorite: existing?.favorite,
   }
 }
 
@@ -530,6 +547,7 @@ interface LoadHistoryOptions {
 
 const loadHistoryList = async (options: LoadHistoryOptions = {}) => {
   if (!hasValidToken.value) return
+  const previousSessions = sessionStore.sessions.slice()
   const { page = options.append ? historyPage.value + 1 : 1, append = false, reset = false } = options
   if (append) {
     if (!historyHasMore.value || historyLoadingMore.value) {
@@ -558,12 +576,15 @@ const loadHistoryList = async (options: LoadHistoryOptions = {}) => {
     const mapped: SessionItem[] = list
       .filter((item): item is HistorySummary => Boolean(item && typeof item.id === 'string'))
       .map((item) =>
-        mapHistoryToSession({
-          id: item.id,
-          name: item.name,
-          created_at: item.created_at,
-          updated_at: item.updated_at,
-        }),
+        mapHistoryToSession(
+          {
+            id: item.id,
+            name: item.name,
+            created_at: item.created_at,
+            updated_at: item.updated_at,
+          },
+          previousSessions.find((session) => session.session_id === item.id) ?? null,
+        ),
       )
 
     if (append) {
@@ -610,12 +631,15 @@ const loadHistoryDetail = async (id: string) => {
     chat.setHistoryFromDetail(detail)
     applyHistoryAttachments(detail.final_file_list)
     sessionStore.upsertSession(
-      mapHistoryToSession({
-        id: detail.id,
-        name: detail.name,
-        created_at: detail.created_at,
-        updated_at: detail.updated_at,
-      }),
+      mapHistoryToSession(
+        {
+          id: detail.id,
+          name: detail.name,
+          created_at: detail.created_at,
+          updated_at: detail.updated_at,
+        },
+        sessionStore.sessions.find((session) => session.session_id === detail.id) ?? null,
+      ),
     )
   } catch (error) {
     if (latestHistoryDetailId.value !== id) return
@@ -1225,6 +1249,10 @@ const handleSubmit = async (value: string) => {
   } finally {
     draft.value = ''
   }
+}
+
+const handleStop = () => {
+  chat.stopActiveChat()
 }
 
 const notifyLanguage = () => {

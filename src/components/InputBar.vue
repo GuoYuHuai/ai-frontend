@@ -12,15 +12,33 @@
     </div>
     <div class="input-bar__footer">
       <div class="input-bar__left">
-        <el-button text size="small" class="input-bar__action" @click="emit('pick-attachment')">
+        <el-button
+          text
+          size="small"
+          class="input-bar__action"
+          :disabled="disabled"
+          @click="emit('pick-attachment')"
+        >
           <el-icon><Paperclip /></el-icon>
           <span>添加附件</span>
         </el-button>
-        <el-button text size="small" class="input-bar__action" @click="emit('toggle-language')">
+        <el-button
+          text
+          size="small"
+          class="input-bar__action"
+          :disabled="disabled"
+          @click="emit('toggle-language')"
+        >
           <el-icon><SwitchButton /></el-icon>
           <span>语言</span>
         </el-button>
-        <el-button text size="small" class="input-bar__action" @click="emit('start-voice')">
+        <el-button
+          text
+          size="small"
+          class="input-bar__action"
+          :disabled="disabled"
+          @click="emit('start-voice')"
+        >
           <el-icon><Microphone /></el-icon>
           <span>语音输入</span>
         </el-button>
@@ -36,10 +54,19 @@
           <span class="input-bar__thinking-label">思考过程</span>
         </label>
         <span class="input-bar__counter">{{ charCount }} 字</span>
-        <el-button text size="small" class="input-bar__action" @click="clear">
+        <el-button text size="small" class="input-bar__action" :disabled="disabled" @click="clear">
           <el-icon><Delete /></el-icon>
         </el-button>
-        <el-button type="primary" :disabled="disabled || !canSubmit" @click="handleSubmit">
+        <el-button
+          v-if="showStopButton"
+          type="danger"
+          text
+          :loading="stoppingState"
+          @click="emit('stop')"
+        >
+          停止生成
+        </el-button>
+        <el-button v-else type="primary" :disabled="disabled || !canSubmit" @click="handleSubmit">
           {{ submitLabel }}
         </el-button>
       </div>
@@ -57,6 +84,9 @@ const props = defineProps<{
   placeholder?: string
   submitLabel?: string
   thinkingEnabled?: boolean
+  streaming?: boolean
+  stopping?: boolean
+  canStop?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -67,6 +97,7 @@ const emit = defineEmits<{
   (event: 'start-voice'): void
   (event: 'clear'): void
   (event: 'update:thinkingEnabled', value: boolean): void
+  (event: 'stop'): void
 }>()
 
 const innerValue = ref(props.modelValue)
@@ -95,6 +126,11 @@ const charCount = computed(() => innerValue.value.length)
 const canSubmit = computed(() => Boolean(innerValue.value.trim()))
 
 const submitLabel = computed(() => props.submitLabel ?? '发送')
+
+const streamingState = computed(() => props.streaming ?? false)
+const canStopState = computed(() => (props.canStop ?? true))
+const showStopButton = computed(() => streamingState.value && canStopState.value)
+const stoppingState = computed(() => props.stopping ?? false)
 
 const handleSubmit = () => {
   if (props.disabled || !canSubmit.value) return
@@ -137,7 +173,6 @@ const handleThinkingChange = (value: boolean) => {
 
 .input-bar.is-disabled {
   opacity: 0.7;
-  pointer-events: none;
 }
 
 .input-bar__textarea :deep(.el-textarea__inner) {

@@ -64,7 +64,22 @@
                     <el-icon class="chat-message__spinner"><Loading /></el-icon>
                     <span>助手正在思考…</span>
                   </div>
+                  <div
+                    v-else-if="message.role === 'assistant' && message.status === 'cancelled'"
+                    class="chat-message__placeholder chat-message__placeholder--stopped"
+                  >
+                    <el-icon class="chat-message__stop-icon"><CircleClose /></el-icon>
+                    <span>{{ stopStatusLabel(message) }}</span>
+                  </div>
                 </template>
+
+                <div
+                  v-if="message.role === 'assistant' && message.status === 'cancelled' && messageHtml(message)"
+                  class="chat-message__status"
+                >
+                  <el-icon class="chat-message__status-icon"><CircleClose /></el-icon>
+                  <span>{{ stopStatusLabel(message) }}</span>
+                </div>
 
                 <ul v-if="message.attachments?.length" class="chat-message__attachments">
                   <li
@@ -258,7 +273,16 @@
 </template>
 
 <script setup lang="ts">
-import { CaretRight, Close, Download, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
+import {
+  CaretRight,
+  CircleClose,
+  Close,
+  Download,
+  Loading,
+  Menu,
+  Paperclip,
+  Promotion,
+} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, ref, toValue, watch, type MaybeRef } from 'vue'
 
@@ -341,6 +365,7 @@ const messageClasses = (message: ChatMessage) => ({
   [`chat-message--${message.role}`]: true,
   'is-streaming': message.status === 'streaming',
   'is-error': message.status === 'error',
+  'is-cancelled': message.status === 'cancelled',
 })
 
 const avatarLabel = (role: ChatMessage['role']) => {
@@ -398,8 +423,27 @@ const hasDetails = (message: ChatMessage) => {
 const hasRenderableText = (value?: string | null) =>
   typeof value === 'string' && value.trim().length > 0
 
+const stopStatusValue = (message: ChatMessage): 'cancelling' | 'cancelled' | null => {
+  const meta = message.meta
+  if (!meta || typeof meta !== 'object') return null
+  const value = (meta as Record<string, unknown>).stopStatus
+  if (value === 'cancelling' || value === 'cancelled') {
+    return value
+  }
+  return null
+}
+
+const stopStatusLabel = (message: ChatMessage) => {
+  const status = stopStatusValue(message)
+  if (status === 'cancelling') {
+    return '正在终止对话…'
+  }
+  return '对话已终止'
+}
+
 const shouldDisplayMessage = (message: ChatMessage) => {
   if (message.status === 'error') return true
+  if (message.status === 'cancelled' && message.role === 'assistant') return true
   if (message.status === 'streaming' && message.role === 'assistant') return true
   if (textSegments(message).length) return true
   if (hasDetails(message)) return true
@@ -792,6 +836,24 @@ watch(
 
 .chat-message--user .chat-message__placeholder {
   color: rgba(255, 255, 255, 0.85);
+}
+
+.chat-message__placeholder--stopped {
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__stop-icon,
+.chat-message__status-icon {
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__status {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
 }
 
 .chat-message__spinner {
