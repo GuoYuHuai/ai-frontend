@@ -9,12 +9,15 @@
           <HistoryList
             :sessions="sessions"
             :loading="sessionStore.loading"
+            :loading-more="historyLoadingMore"
+            :has-more="historyHasMore"
             :active-session-id="sessionId"
             @select="handleSessionSelect"
             @create="handleNewSession"
             @search="handleSearch"
             @rename="handleRenameSession"
             @delete="handleDeleteSession"
+            @load-more="loadMoreHistories"
           />
         </div>
       </aside>
@@ -54,6 +57,7 @@
           </div>
         </section>
         <ChatArea
+          class="full-main__chat"
           :tab="currentTab"
           :session-id="sessionId"
           :is-mobile="isMobile"
@@ -72,15 +76,21 @@
           @delete-attachment="handleDeleteAttachment"
         />
         <InputBar
+          class="full-main__input"
           v-model="draft"
+          v-model:thinking-enabled="thinkingEnabled"
           :disabled="inputDisabled"
           :placeholder="inputPlaceholder"
           :submit-label="submitLabel"
+          :streaming="chat.streaming.value"
+          :stopping="chat.isCancelling.value"
+          :can-stop="chat.canStop.value"
           @submit="handleSubmit"
           @pick-attachment="handlePickAttachment"
           @toggle-language="notifyLanguage"
           @start-voice="notifyVoice"
           @clear="handleClear"
+          @stop="handleStop"
         />
         <input ref="fileInputRef" class="full-file-input" type="file" multiple @change="handleFileChange" />
       </main>
@@ -97,12 +107,15 @@
         <HistoryList
           :sessions="sessions"
           :loading="sessionStore.loading"
+          :loading-more="historyLoadingMore"
+          :has-more="historyHasMore"
           :active-session-id="sessionId"
           @select="handleSessionSelect"
           @create="handleNewSession"
           @search="handleSearch"
           @rename="handleRenameSession"
           @delete="handleDeleteSession"
+          @load-more="loadMoreHistories"
         />
       </div>
     </el-drawer>
@@ -253,11 +266,7 @@ const fileDetailData = ref<FileDetailResponse | null>(null)
 const fileDetailName = ref('')
 
 const DEFAULT_SESSION_TITLE = '新建会话'
-const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000
-const TIMESTAMP_NAME_PATTERN =
-  /^\d{4}(?:[-/年]\d{1,2}){2}(?:[ T日]\d{1,2}:\d{1,2}(?::\d{1,2})?)?$/
-const TIMESTAMP_ALLOWED_CHAR_PATTERN = /^[\d\s:._\-年月日/]+$/
-
+const HISTORY_PAGE_SIZE = 20
 const nowIsoString = () => new Date().toISOString()
 
 const coerceIsoString = (value?: unknown): string => {
@@ -294,48 +303,11 @@ const buildAutoSessionTitle = (text: string): string => {
   return normalized.slice(0, 5)
 }
 
-const parsePotentialTimestamp = (value: string): number | null => {
-  if (!value) return null
-  const numeric = Number(value)
-  if (!Number.isNaN(numeric)) {
-    const normalized = numeric < 1e12 ? numeric * 1000 : numeric
-    return normalized
-  }
-  const sanitized = value
-    .replace(/[年月]/g, '-')
-    .replace(/[日]/g, ' ')
-    .replace(/\//g, '-')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!sanitized) return null
-  const isoCandidate = sanitized.includes(' ') ? sanitized.replace(' ', 'T') : sanitized
-  const parsed = Date.parse(isoCandidate)
-  return Number.isNaN(parsed) ? null : parsed
-}
-
-const looksLikeAutoTimestamp = (name: string, createdIso: string): boolean => {
-  const trimmed = name.trim()
-  if (!trimmed) return true
-  const isNumericOnly = /^\d+$/.test(trimmed)
-  const matchesPattern = TIMESTAMP_NAME_PATTERN.test(trimmed)
-  const matchesLoosePattern = TIMESTAMP_ALLOWED_CHAR_PATTERN.test(trimmed)
-  if (!isNumericOnly && !matchesPattern && !matchesLoosePattern) {
-    return false
-  }
-  const parsedName = parsePotentialTimestamp(trimmed)
-  if (parsedName == null) return true
-  const createdValue = Date.parse(createdIso)
-  if (Number.isNaN(createdValue)) return true
-  return Math.abs(parsedName - createdValue) <= TIMESTAMP_TOLERANCE_MS
-}
-
-const shouldUseDefaultTitle = (name: string | null | undefined, createdIso: string): boolean => {
+const shouldUseDefaultTitle = (name: string | null | undefined): boolean => {
   if (!name) return true
   const trimmed = name.trim()
   if (!trimmed) return true
-  if (trimmed === DEFAULT_SESSION_TITLE) return true
-  if (looksLikeAutoTimestamp(trimmed, createdIso)) return true
-  return false
+  return trimmed === DEFAULT_SESSION_TITLE
 }
 
 const extractErrorMessage = (error: unknown, fallback: string): string => {
@@ -410,26 +382,149 @@ const normalizeAttachmentRecord = (value: unknown): Attachment | null => {
   }
 }
 
-const applyHistoryAttachments = (list: unknown) => {
-  historyFiles.value = Array.isArray(list)
+const HISTORY_FILE_STORAGE_KEY = 'ai.history.attachments.v1'
+
+const loadPersistedAttachmentMap = (): Record<string, Attachment[]> => {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(HISTORY_FILE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>)
+        .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
+        .map(([id, list]) => [
+          id,
+          (list as unknown[])
+            .map((item) => normalizeAttachmentRecord(item))
+            .filter((item): item is Attachment => Boolean(item)),
+        ]),
+    )
+  } catch (error) {
+    console.warn('[history] failed to restore attachment cache', error)
+    return {}
+  }
+}
+
+const persistedAttachmentMap = ref<Record<string, Attachment[]>>(loadPersistedAttachmentMap())
+
+const persistAttachmentMap = () => {
+  if (typeof window === 'undefined') return
+  try {
+    const serialized = JSON.stringify(persistedAttachmentMap.value)
+    window.localStorage.setItem(HISTORY_FILE_STORAGE_KEY, serialized)
+  } catch (error) {
+    console.warn('[history] failed to persist attachment cache', error)
+  }
+}
+
+const mergeAttachmentList = (base: Attachment[], extra: Attachment[]): Attachment[] => {
+  const map = new Map<string, Attachment>()
+  base.forEach((item) => {
+    map.set(item.file_id, { ...item })
+  })
+  extra.forEach((item) => {
+    map.set(item.file_id, { ...item })
+  })
+  return Array.from(map.values())
+}
+
+const getPersistedAttachments = (id: string | null | undefined): Attachment[] => {
+  if (!id) return []
+  return persistedAttachmentMap.value[id] ? [...persistedAttachmentMap.value[id]] : []
+}
+
+const persistHistoryAttachments = (id: string, attachments: Attachment[]) => {
+  if (!id) return
+  if (!attachments.length) {
+    delete persistedAttachmentMap.value[id]
+  } else {
+    persistedAttachmentMap.value = {
+      ...persistedAttachmentMap.value,
+      [id]: attachments.map((item) => ({ ...item })),
+    }
+  }
+  persistAttachmentMap()
+}
+
+const clearPersistedAttachments = () => {
+  persistedAttachmentMap.value = {}
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(HISTORY_FILE_STORAGE_KEY)
+    } catch (error) {
+      console.warn('[history] failed to clear attachment cache', error)
+    }
+  }
+}
+
+const applyHistoryAttachments = (list: unknown, options: { mergePersisted?: boolean } = {}) => {
+  const normalized = Array.isArray(list)
     ? list
         .map((item) => normalizeAttachmentRecord(item))
         .filter((item): item is Attachment => Boolean(item))
     : []
+  const currentId = activeHistoryId.value
+  const persisted = options.mergePersisted === false ? [] : getPersistedAttachments(currentId)
+  const merged = mergeAttachmentList(normalized, persisted)
+  historyFiles.value = merged
+  if (currentId) {
+    persistHistoryAttachments(currentId, merged)
+  }
 }
 
-const mapHistoryToSession = (item: HistoryLike): SessionItem => {
+const THINKING_STORAGE_KEY = 'ai.chat.enableThinking'
+
+const thinkingEnabled = ref(true)
+
+if (typeof window !== 'undefined') {
+  const storedThinking = window.localStorage.getItem(THINKING_STORAGE_KEY)
+  if (storedThinking === '0') {
+    thinkingEnabled.value = false
+  } else if (storedThinking === '1') {
+    thinkingEnabled.value = true
+  }
+}
+
+watch(
+  thinkingEnabled,
+  (value) => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(THINKING_STORAGE_KEY, value ? '1' : '0')
+    } catch (error) {
+      console.warn('[chat] failed to persist thinking preference', error)
+    }
+  },
+  { immediate: false },
+)
+
+const mapHistoryToSession = (item: HistoryLike, existing?: SessionItem | null): SessionItem => {
   const created = coerceIsoString(item.created_at)
   const updatedSource = item.updated_at ?? item.created_at ?? created
   const updated = coerceIsoString(updatedSource)
-  const rawName = typeof item.name === 'string' ? item.name : ''
-  const title = shouldUseDefaultTitle(rawName, created) ? DEFAULT_SESSION_TITLE : rawName.trim()
+  const rawName = typeof item.name === 'string' ? item.name.trim() : ''
+  const existingTitle = existing?.title?.trim() ?? ''
+  let title: string
+
+  if (!rawName) {
+    title = existingTitle || DEFAULT_SESSION_TITLE
+  } else if (shouldUseDefaultTitle(rawName) && existingTitle && !shouldUseDefaultTitle(existingTitle)) {
+    title = existingTitle
+  } else if (shouldUseDefaultTitle(rawName)) {
+    title = DEFAULT_SESSION_TITLE
+  } else {
+    title = rawName
+  }
+
   return {
     session_id: item.id,
     title,
-    tab: 'qa',
-    created,
+    tab: existing?.tab ?? 'qa',
+    created: existing?.created ?? created,
     last_active: updated,
+    favorite: existing?.favorite,
   }
 }
 
@@ -440,34 +535,90 @@ const latestHistoryDetailId = ref<string | null>(null)
 const TABS: TabKey[] = ['qa', 'write', 'kb', 'data', 'meeting', 'vision']
 const DEFAULT_TAB: TabKey = 'qa'
 
-const loadHistoryList = async () => {
+const historyPage = ref(0)
+const historyHasMore = ref(true)
+const historyLoadingMore = ref(false)
+
+interface LoadHistoryOptions {
+  page?: number
+  append?: boolean
+  reset?: boolean
+}
+
+const loadHistoryList = async (options: LoadHistoryOptions = {}) => {
   if (!hasValidToken.value) return
-  sessionStore.setLoading(true)
+  const previousSessions = sessionStore.sessions.slice()
+  const { page = options.append ? historyPage.value + 1 : 1, append = false, reset = false } = options
+  if (append) {
+    if (!historyHasMore.value || historyLoadingMore.value) {
+      return
+    }
+  }
+  if (reset) {
+    historyPage.value = 0
+    historyHasMore.value = true
+    sessionStore.setHasMore(true)
+    if (!append) {
+      sessionStore.setSessions([])
+    }
+  }
+
+  const isLoadMore = append && page > 1
+  if (isLoadMore) {
+    historyLoadingMore.value = true
+  } else {
+    sessionStore.setLoading(true)
+  }
+
   try {
-    const response = await fetchHistoryList({ page: 1, page_size: 100 })
+    const response = await fetchHistoryList({ page, page_size: HISTORY_PAGE_SIZE })
     const list = Array.isArray(response.items) ? response.items : []
     const mapped: SessionItem[] = list
       .filter((item): item is HistorySummary => Boolean(item && typeof item.id === 'string'))
       .map((item) =>
-        mapHistoryToSession({
-          id: item.id,
-          name: item.name,
-          created_at: item.created_at,
-          updated_at: item.updated_at,
-        }),
+        mapHistoryToSession(
+          {
+            id: item.id,
+            name: item.name,
+            created_at: item.created_at,
+            updated_at: item.updated_at,
+          },
+          previousSessions.find((session) => session.session_id === item.id) ?? null,
+        ),
       )
-    sessionStore.setSessions(mapped)
-    if (typeof response.total === 'number') {
-      sessionStore.setHasMore(mapped.length < response.total)
+
+    if (append) {
+      sessionStore.appendSessions(mapped)
     } else {
-      sessionStore.setHasMore(false)
+      sessionStore.setSessions(mapped)
     }
+
+    const totalPages = typeof response.pages === 'number' ? response.pages : null
+    const totalItems = typeof response.total === 'number' ? response.total : null
+    const hasMore =
+      totalPages != null
+        ? page < totalPages
+        : totalItems != null
+        ? page * HISTORY_PAGE_SIZE < totalItems
+        : list.length >= HISTORY_PAGE_SIZE
+
+    historyHasMore.value = hasMore
+    sessionStore.setHasMore(hasMore)
+    historyPage.value = page
     historiesInitialized.value = true
   } catch (error) {
     console.error('[history] failed to load list', error)
   } finally {
-    sessionStore.setLoading(false)
+    if (isLoadMore) {
+      historyLoadingMore.value = false
+    } else {
+      sessionStore.setLoading(false)
+    }
   }
+}
+
+const loadMoreHistories = () => {
+  void loadHistoryList({ append: true })
 }
 
 const loadHistoryDetail = async (id: string) => {
@@ -480,12 +631,15 @@ const loadHistoryDetail = async (id: string) => {
     chat.setHistoryFromDetail(detail)
     applyHistoryAttachments(detail.final_file_list)
     sessionStore.upsertSession(
-      mapHistoryToSession({
-        id: detail.id,
-        name: detail.name,
-        created_at: detail.created_at,
-        updated_at: detail.updated_at,
-      }),
+      mapHistoryToSession(
+        {
+          id: detail.id,
+          name: detail.name,
+          created_at: detail.created_at,
+          updated_at: detail.updated_at,
+        },
+        sessionStore.sessions.find((session) => session.session_id === detail.id) ?? null,
+      ),
     )
   } catch (error) {
     if (latestHistoryDetailId.value !== id) return
@@ -518,7 +672,7 @@ const createAndActivateHistory = async (): Promise<string | null> => {
       created_at: created.created_at,
       updated_at: created.updated_at,
     })
-    const useDefaultTitle = shouldUseDefaultTitle(created.name, summary.created)
+    const useDefaultTitle = shouldUseDefaultTitle(created.name)
     const normalizedSummary = useDefaultTitle
       ? { ...summary, title: DEFAULT_SESSION_TITLE }
       : summary
@@ -534,7 +688,7 @@ const createAndActivateHistory = async (): Promise<string | null> => {
       }
     }
     chat.setHistoryId(created.id, { reset: true })
-    applyHistoryAttachments([])
+    applyHistoryAttachments([], { mergePersisted: false })
     historiesInitialized.value = true
     return created.id
   } catch (error) {
@@ -585,6 +739,8 @@ const sessionId = computed(() => {
   return typeof raw === 'string' ? raw : null
 })
 
+const activeHistoryId = computed(() => chat.historyId.value ?? sessionId.value)
+
 watch(
   currentTab,
   (tab) => {
@@ -602,11 +758,12 @@ watch(
     if (!id) {
       latestHistoryDetailId.value = null
       chat.setHistoryId(null, { reset: true })
-      applyHistoryAttachments([])
+      applyHistoryAttachments([], { mergePersisted: false })
       return
     }
     if (id !== previous) {
       chat.setHistoryId(id, { reset: true })
+      applyHistoryAttachments(getPersistedAttachments(id), { mergePersisted: false })
     }
     void loadHistoryDetail(id)
   },
@@ -627,16 +784,20 @@ watch(
     if (value) {
       autoLoginState.value = 'success'
       if (!historiesInitialized.value) {
-        void loadHistoryList()
+        void loadHistoryList({ reset: true })
       }
     } else {
       if (autoLoginState.value === 'success') {
         autoLoginState.value = 'idle'
       }
       historiesInitialized.value = false
+      historyPage.value = 0
+      historyHasMore.value = true
+      historyLoadingMore.value = false
+      sessionStore.setHasMore(true)
       sessionStore.setSessions([])
       chat.reset()
-      applyHistoryAttachments([])
+      applyHistoryAttachments([], { mergePersisted: false })
       void attemptAutoLogin({ silent: true })
     }
   },
@@ -802,7 +963,7 @@ const handleRenameSession = async (targetSessionId: string) => {
       favorite: current?.favorite,
     }
     sessionStore.upsertSession(updated)
-    await loadHistoryList()
+    await loadHistoryList({ page: 1, reset: true })
     ElMessage.success('会话名称已更新')
   } catch (error) {
     const message = error instanceof Error ? error.message : '重命名失败，请稍后重试'
@@ -840,12 +1001,13 @@ const handleDeleteSession = async (targetSessionId: string) => {
   try {
     await deleteHistory({ id_list: [targetSessionId] })
     sessionStore.removeSession(targetSessionId)
+    persistHistoryAttachments(targetSessionId, [])
     if (sessionId.value === targetSessionId) {
       chat.reset()
-      applyHistoryAttachments([])
+      applyHistoryAttachments([], { mergePersisted: false })
       router.push({ path: '/full', query: { tab: currentTab.value } })
     }
-    await loadHistoryList()
+    await loadHistoryList({ page: 1, reset: true })
     ElMessage.success('会话已删除')
   } catch (error) {
     const message = error instanceof Error ? error.message : '删除失败，请稍后重试'
@@ -878,6 +1040,9 @@ const handleDeleteAttachment = async (attachment: Attachment) => {
     historyFiles.value = historyFiles.value.filter((item) => item.file_id !== attachment.file_id)
     if (fileDetailDialogVisible.value && fileDetailName.value === attachment.filename) {
       fileDetailDialogVisible.value = false
+    }
+    if (activeHistoryId.value) {
+      persistHistoryAttachments(activeHistoryId.value, historyFiles.value)
     }
   }
   const refreshHistoryDetail = async () => {
@@ -938,7 +1103,8 @@ const handleLogout = () => {
   chat.reset()
   uploader.clear()
   draft.value = ''
-  applyHistoryAttachments([])
+  clearPersistedAttachments()
+  applyHistoryAttachments([], { mergePersisted: false })
   sessionStore.setSessions([])
   sessionStore.setHasMore(false)
   historiesInitialized.value = false
@@ -957,7 +1123,7 @@ const handleNewSession = async () => {
     router.push({ path: `/session/${createdId}`, query: { tab: DEFAULT_TAB } })
   } else {
     chat.reset()
-    applyHistoryAttachments([])
+    applyHistoryAttachments([], { mergePersisted: false })
     router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
   }
 }
@@ -1058,6 +1224,7 @@ const handleSubmit = async (value: string) => {
       content: text,
       attachments: attachmentsForSend.value,
       historyId,
+      enableThinking: thinkingEnabled.value,
     })
     const existing = sessionStore.sessions.find((item) => item.session_id === historyId)
     const now = nowIsoString()
@@ -1070,6 +1237,11 @@ const handleSubmit = async (value: string) => {
       last_active: now,
       favorite: existing?.favorite,
     })
+    if (attachmentsForSend.value.length) {
+      const mergedAttachments = mergeAttachmentList(historyFiles.value, attachmentsForSend.value)
+      historyFiles.value = mergedAttachments
+      persistHistoryAttachments(historyId, mergedAttachments)
+    }
     clearDraftAndUploads()
   } catch (error) {
     const message = error instanceof Error ? error.message : '发送失败'
@@ -1077,6 +1249,10 @@ const handleSubmit = async (value: string) => {
   } finally {
     draft.value = ''
   }
+}
+
+const handleStop = () => {
+  chat.stopActiveChat()
 }
 
 const notifyLanguage = () => {
@@ -1102,10 +1278,11 @@ const handleSearch = (keyword: string) => {
 
 <style scoped>
 .full-page {
-  min-height: 100vh;
+  height: 100vh;
   padding: 24px;
   background: var(--ai-app-bg);
   box-sizing: border-box;
+  overflow: hidden;
 }
 
 .full-layout {
@@ -1113,6 +1290,8 @@ const handleSearch = (keyword: string) => {
   grid-template-columns: 240px 1fr;
   gap: 24px;
   align-items: stretch;
+  height: 100%;
+  min-height: 0;
 }
 
 .full-auth-banner {
@@ -1150,7 +1329,8 @@ const handleSearch = (keyword: string) => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  min-height: calc(100vh - 48px);
+  height: 100%;
+  min-height: 0;
 }
 
 .full-sidebar__nav {
@@ -1167,6 +1347,19 @@ const handleSearch = (keyword: string) => {
   display: flex;
   flex-direction: column;
   gap: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.full-main__chat {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.full-main__input {
+  flex-shrink: 0;
 }
 
 .full-sidebar-drawer {

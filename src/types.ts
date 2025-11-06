@@ -33,6 +33,12 @@ export interface MessageContentSegment {
   info?: Record<string, unknown>
 }
 
+export interface HistoryMessageContentBlock {
+  type: 'text' | 'process' | 'think'
+  content: string
+  info?: Record<string, unknown>
+}
+
 export interface Message {
   id: string
   role: Role
@@ -43,7 +49,7 @@ export interface Message {
   meta?: Record<string, unknown>
 }
 
-export type MessageStatus = 'pending' | 'streaming' | 'done' | 'error'
+export type MessageStatus = 'pending' | 'streaming' | 'done' | 'error' | 'cancelled'
 
 export interface ChatMessage extends Message {
   status?: MessageStatus
@@ -114,7 +120,7 @@ export interface PaginatedResponse<T> {
 export interface HistoryMessagePayload {
   id: string
   role: 'user' | 'assistant'
-  content: string | MessageContentSegment[]
+  content: string | HistoryMessageContentBlock[]
   created_at: string
   final_file_list?: Attachment[]
 }

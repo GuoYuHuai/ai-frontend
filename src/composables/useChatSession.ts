@@ -101,73 +101,111 @@ const transformHistoryMessage = (record: HistoryMessagePayload): ChatMessage => 
   }
 }
 
-const longestCommonPrefixLength = (a: string, b: string): number => {
-  const minLength = Math.min(a.length, b.length)
-  let index = 0
-  while (index < minLength && a[index] === b[index]) {
-    index += 1
+const longestOverlap = (source: string, target: string): number => {
+  const maxLength = Math.min(source.length, target.length)
+  for (let length = maxLength; length > 0; length -= 1) {
+    if (source.slice(-length) === target.slice(0, length)) {
+      return length
+    }
   }
-  return index
+  return 0
 }
 
-const mergeSegments = (target: ChatMessage, incoming: MessageContentSegment[]) => {
-  if (!incoming.length) return
-  target.segments = target.segments ?? []
+const mergeTextContent = (existing: string, incoming: string): string => {
+  if (!existing) return incoming
+  if (!incoming) return existing
+  if (incoming === existing) return existing
+  if (incoming.startsWith(existing)) return incoming
+  if (existing.startsWith(incoming)) return existing
+  const overlap = longestOverlap(existing, incoming)
+  if (overlap > 0) {
+    return existing + incoming.slice(overlap)
+  }
+  return existing + incoming
+}
 
-  incoming.forEach((segment) => {
-    if (!segment.content) return
-    const segments = target.segments as MessageContentSegment[]
-    const last = segments[segments.length - 1]
+const findLastIndexOfType = (
+  segments: MessageContentSegment[],
+  type: MessageContentSegment['type'],
+): number => {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (segments[index]?.type === type) {
+      return index
+    }
+  }
+  return -1
+}
+
+const normalizeSegmentSequence = (segments: MessageContentSegment[]): MessageContentSegment[] => {
+  const result: MessageContentSegment[] = []
+
+  segments.forEach((segment) => {
+    if (!segment || typeof segment.content !== 'string') return
+    const content = segment.content
+    if (!content.trim().length) return
 
     if (segment.type === 'process') {
-      const lastProcessIndex = [...segments]
+      const lastProcessIndex = [...result]
         .map((item, index) => ({ item, index }))
         .reverse()
         .find((entry) => entry.item.type === 'process')?.index
       if (lastProcessIndex != null) {
-        const existing = segments[lastProcessIndex]
-        if (existing.type === 'process') {
-          if (
-            segment.content === existing.content ||
+        const existing = result[lastProcessIndex]
+        if (
+          existing.type === 'process' &&
+          (segment.content === existing.content ||
             segment.content.startsWith(existing.content) ||
-            existing.content.startsWith(segment.content)
-          ) {
-            existing.content = segment.content
-            existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
-            return
-          }
+            existing.content.startsWith(segment.content))
+        ) {
+          existing.content = segment.content
+          existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
+          return
         }
       }
-      segments.push({ ...segment })
+      result.push({ ...segment })
       return
     }
 
-    if (last && last.type === segment.type) {
-      const existingContent = last.content
-      const incomingContent = segment.content
-      if (incomingContent === existingContent) {
-        last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
-        return
-      }
-      if (incomingContent.startsWith(existingContent)) {
-        last.content = incomingContent
-      } else if (existingContent.startsWith(incomingContent)) {
-        // ignore shorter rollback frames
+    if (segment.type === 'think') {
+      const targetIndex = findLastIndexOfType(result, 'think')
+      if (targetIndex >= 0) {
+        const existing = result[targetIndex]
+        existing.content = mergeTextContent(existing.content, segment.content)
+        existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
       } else {
-        const prefixLength = longestCommonPrefixLength(existingContent, incomingContent)
-        if (prefixLength > 0) {
-          last.content = incomingContent
-        } else {
-          last.content = existingContent + incomingContent
-        }
+        result.push({ ...segment })
       }
-      last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
-    } else {
-      segments.push({ ...segment })
+      return
     }
+
+    if (segment.type === 'text') {
+      const targetIndex = findLastIndexOfType(result, 'text')
+      if (targetIndex >= 0) {
+        const existing = result[targetIndex]
+        existing.content = mergeTextContent(existing.content, segment.content)
+        existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
+      } else {
+        result.push({ ...segment })
+      }
+      return
+    }
+
+    result.push({ ...segment })
   })
 
-  target.content = flattenSegments(target.segments!)
+  return result
+}
+
+const mergeSegments = (target: ChatMessage, incoming: MessageContentSegment[]) => {
+  if (!incoming.length) return
+  const existing = Array.isArray(target.segments) ? target.segments : []
+  const combined = [
+    ...existing.map((segment) => ({ ...segment })),
+    ...incoming.map((segment) => ({ ...segment })),
+  ]
+  const normalized = normalizeSegmentSequence(combined)
+  target.segments = normalized
+  target.content = flattenSegments(normalized)
 }
 
 interface SendMessagePayload {
@@ -201,6 +239,14 @@ interface ChatAgentEnvelope {
 
 const CHAT_SUCCESS_CODE = 2000
 const WS_HEARTBEAT = JSON.stringify({ action: 'ping', data: null })
+const STOP_CHAT_ACTION = 'stop_chat_agent'
+
+type ChatRunState = 'idle' | 'running' | 'cancelling' | 'cancelled' | 'finished'
+
+const getStoppingCandidates = (state: Record<string, ChatRunState>) =>
+  Object.entries(state)
+    .filter(([, value]) => value === 'cancelling')
+    .map(([chatId]) => chatId)
 
 export const useChatSession = () => {
   const historyId = ref<string | null>(null)
@@ -210,6 +256,59 @@ export const useChatSession = () => {
   const error = ref<string | null>(null)
   const activeAssistantId = ref<string | null>(null)
   const activeChatId = ref<string | null>(null)
+  const lastStoppingChatId = ref<string | null>(null)
+
+  const runStates = ref<Record<string, ChatRunState>>({})
+  const runStateTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  const getChatRunState = (chatId: string | null | undefined): ChatRunState | null => {
+    if (!chatId) return null
+    return runStates.value[chatId] ?? null
+  }
+
+  const setChatRunState = (chatId: string | null | undefined, state: ChatRunState) => {
+    if (!chatId) return
+    runStates.value = { ...runStates.value, [chatId]: state }
+  }
+
+  const clearChatRunState = (chatId: string | null | undefined) => {
+    if (!chatId) return
+    const timer = runStateTimers.get(chatId)
+    if (timer) {
+      clearTimeout(timer)
+      runStateTimers.delete(chatId)
+    }
+    const next = { ...runStates.value }
+    delete next[chatId]
+    runStates.value = next
+  }
+
+  const scheduleRunStateClear = (chatId: string) => {
+    if (!chatId) return
+    const existing = runStateTimers.get(chatId)
+    if (existing) {
+      clearTimeout(existing)
+      runStateTimers.delete(chatId)
+    }
+    if (typeof window === 'undefined') {
+      clearChatRunState(chatId)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      runStateTimers.delete(chatId)
+      clearChatRunState(chatId)
+    }, 3000)
+    runStateTimers.set(chatId, timer)
+  }
+
+  const resetRunStates = () => {
+    runStateTimers.forEach((timer) => {
+      clearTimeout(timer)
+    })
+    runStateTimers.clear()
+    runStates.value = {}
+    lastStoppingChatId.value = null
+  }
 
   const userStore = useUserStore()
   const token = computed(() => userStore.token)
@@ -222,6 +321,7 @@ export const useChatSession = () => {
     }
     if (!payload.chat_id) return
 
+    const runState = getChatRunState(payload.chat_id)
     const target = messages.value.find(
       (item) => item.role === 'assistant' && item.meta?.chatId === payload.chat_id,
     )
@@ -243,26 +343,77 @@ export const useChatSession = () => {
       })
     }
 
-    if (segments.length) {
+    const shouldIgnoreSegments = runState === 'cancelling' || runState === 'cancelled'
+
+    if (!shouldIgnoreSegments && segments.length) {
       mergeSegments(target, segments)
-      target.status = 'streaming'
     }
 
     if (payload.stream_finished) {
-      target.status = 'done'
+      if (shouldIgnoreSegments || target.status === 'cancelled') {
+        target.status = 'cancelled'
+        target.meta = { ...(target.meta ?? {}), stopStatus: 'cancelled' }
+        scheduleRunStateClear(payload.chat_id)
+        if (lastStoppingChatId.value === payload.chat_id) {
+          lastStoppingChatId.value = null
+        }
+      } else {
+        target.status = 'done'
+        clearChatRunState(payload.chat_id)
+      }
       streaming.value = false
       activeAssistantId.value = null
       activeChatId.value = null
-    } else {
+    } else if (!shouldIgnoreSegments) {
+      target.status = 'streaming'
       streaming.value = true
+      setChatRunState(payload.chat_id, 'running')
     }
+  }
+
+  const handleStopAck = (envelope: ChatAgentEnvelope) => {
+    if (envelope.code && envelope.code !== CHAT_SUCCESS_CODE) {
+      if (envelope.message) {
+        ElMessage.warning(envelope.message)
+      }
+      return
+    }
+
+    const pendingIds = getStoppingCandidates(runStates.value)
+    const targetIds = pendingIds.length
+      ? pendingIds
+      : lastStoppingChatId.value
+      ? [lastStoppingChatId.value]
+      : []
+
+    targetIds.forEach((chatId) => {
+      const target = messages.value.find((item) => item.meta?.chatId === chatId)
+      if (target) {
+        target.status = 'cancelled'
+        target.meta = { ...(target.meta ?? {}), stopStatus: 'cancelled' }
+      }
+      setChatRunState(chatId, 'cancelled')
+      scheduleRunStateClear(chatId)
+      if (lastStoppingChatId.value === chatId) {
+        lastStoppingChatId.value = null
+      }
+    })
+
+    streaming.value = false
+    activeAssistantId.value = null
+    activeChatId.value = null
   }
 
   const handleSocketMessage = (event: MessageEvent<unknown>) => {
     if (typeof event.data !== 'string') return
     try {
       const envelope = JSON.parse(event.data) as ChatAgentEnvelope
-      if (!envelope || envelope.action !== 'chat_agent') return
+      if (!envelope || !envelope.action) return
+      if (envelope.action === STOP_CHAT_ACTION) {
+        handleStopAck(envelope)
+        return
+      }
+      if (envelope.action !== 'chat_agent') return
       if (envelope.code && envelope.code !== CHAT_SUCCESS_CODE) {
         const target = activeAssistantId.value
           ? messages.value.find((item) => item.id === activeAssistantId.value)
@@ -272,6 +423,14 @@ export const useChatSession = () => {
           target.status = 'error'
           target.meta = { ...(target.meta ?? {}), error: reason }
         }
+        const relatedChatId =
+          typeof (target?.meta?.chatId) === 'string'
+            ? (target?.meta?.chatId as string)
+            : activeChatId.value
+        if (relatedChatId) {
+          clearChatRunState(relatedChatId)
+        }
+        lastStoppingChatId.value = null
         streaming.value = false
         error.value = reason
         if (reason) {
@@ -303,6 +462,12 @@ export const useChatSession = () => {
           if (target && target.status !== 'done') {
             target.status = 'error'
           }
+          if (activeChatId.value) {
+            clearChatRunState(activeChatId.value)
+          }
+          lastStoppingChatId.value = null
+          activeAssistantId.value = null
+          activeChatId.value = null
         }
       },
       onClose: () => {
@@ -311,9 +476,20 @@ export const useChatSession = () => {
           const target = activeAssistantId.value
             ? messages.value.find((item) => item.id === activeAssistantId.value)
             : null
-          if (target && target.status === 'streaming') {
-            target.status = 'done'
+          if (target) {
+            if (target.status === 'streaming') {
+              target.status = 'done'
+            }
+            if (target.status === 'cancelled') {
+              target.meta = { ...(target.meta ?? {}), stopStatus: 'cancelled' }
+            }
           }
+          if (activeChatId.value) {
+            clearChatRunState(activeChatId.value)
+          }
+          lastStoppingChatId.value = null
+          activeAssistantId.value = null
+          activeChatId.value = null
         }
       },
     },
@@ -389,6 +565,7 @@ export const useChatSession = () => {
     error.value = null
     activeAssistantId.value = null
     activeChatId.value = null
+    resetRunStates()
   }
 
   const setHistoryFromDetail = (detail: HistoryDetail | null) => {
@@ -405,6 +582,7 @@ export const useChatSession = () => {
     error.value = null
     activeAssistantId.value = null
     activeChatId.value = null
+    resetRunStates()
   }
 
   const setHistoryId = (id: string | null, options: { reset?: boolean } = {}) => {
@@ -417,8 +595,64 @@ export const useChatSession = () => {
       error.value = null
       activeAssistantId.value = null
       activeChatId.value = null
+      resetRunStates()
     }
   }
+
+  const stopActiveChat = () => {
+    const chatId = activeChatId.value
+    if (!chatId) return
+    const assistantId = activeAssistantId.value
+    const target = assistantId
+      ? messages.value.find((item) => item.id === assistantId)
+      : null
+    if (!target) return
+    if (target.status === 'done' || target.status === 'error') return
+    const currentState = getChatRunState(chatId)
+    if (currentState === 'cancelling' || currentState === 'cancelled') {
+      return
+    }
+
+    const nextMeta = { ...(target.meta ?? {}) }
+    nextMeta.stopStatus = 'cancelling'
+
+    target.status = 'cancelled'
+    target.meta = nextMeta
+    streaming.value = false
+    activeAssistantId.value = null
+    activeChatId.value = null
+    lastStoppingChatId.value = chatId
+    setChatRunState(chatId, 'cancelling')
+
+    const payload = {
+      action: STOP_CHAT_ACTION,
+      data: { chat_id: chatId },
+    }
+
+    try {
+      socketSend(JSON.stringify(payload))
+    } catch (error) {
+      console.warn('[chat] stop request failed', error)
+      const revertedMeta = { ...(nextMeta as Record<string, unknown>) }
+      delete revertedMeta.stopStatus
+      target.meta = revertedMeta
+      target.status = 'streaming'
+      streaming.value = true
+      activeAssistantId.value = assistantId
+      activeChatId.value = chatId
+      setChatRunState(chatId, 'running')
+      lastStoppingChatId.value = null
+      ElMessage.error('终止对话失败，请稍后重试')
+    }
+  }
+
+  const isCancelling = computed(() => {
+    const chatId = lastStoppingChatId.value
+    if (!chatId) return false
+    return runStates.value[chatId] === 'cancelling'
+  })
+
+  const canStop = computed(() => Boolean(streaming.value && activeChatId.value))
 
   const sendMessage = async ({
     content,
@@ -476,18 +710,37 @@ export const useChatSession = () => {
 
     interface ChatAgentMessagePayload {
       role: 'user' | 'assistant'
-      content: { type: 'text'; content: string }[]
+      content: { type: MessageContentSegment['type']; content: string; info?: Record<string, unknown> }[]
     }
 
-    const serializeMessage = (message: ChatMessage): ChatAgentMessagePayload => ({
-      role: message.role as 'user' | 'assistant',
-      content: (Array.isArray(message.segments) && message.segments.length
-        ? message.segments
-        : [{ type: 'text', content: message.content }]
-      )
-        .filter((segment) => segment.type === 'text' && segment.content)
-        .map((segment) => ({ type: 'text', content: segment.content })),
-    })
+    const serializeMessage = (message: ChatMessage): ChatAgentMessagePayload => {
+      const baseSegments: MessageContentSegment[] =
+        Array.isArray(message.segments) && message.segments.length
+          ? (message.segments as MessageContentSegment[])
+          : [{ type: 'text', content: message.content }]
+
+      const normalized = baseSegments
+        .filter((segment) => typeof segment.content === 'string' && segment.content.trim().length)
+        .map((segment) => {
+          const block = {
+            type: normalizeSegmentType(segment.type),
+            content: segment.content,
+          } as { type: MessageContentSegment['type']; content: string; info?: Record<string, unknown> }
+          if (segment.info && typeof segment.info === 'object') {
+            block.info = segment.info
+          }
+          return block
+        })
+
+      if (!normalized.length && typeof message.content === 'string' && message.content.trim()) {
+        normalized.push({ type: 'text', content: message.content.trim() })
+      }
+
+      return {
+        role: message.role as 'user' | 'assistant',
+        content: normalized,
+      }
+    }
 
     const priorMessages = messages.value
       .filter((item) => item.id !== userMessage.id)
@@ -512,6 +765,7 @@ export const useChatSession = () => {
       assistantMessage.status = 'streaming'
       streaming.value = true
       historyId.value = targetHistoryId
+      setChatRunState(chatId, 'running')
     } catch (err) {
       const message = err instanceof Error ? err.message : '发送失败'
       assistantMessage.status = 'error'
@@ -519,15 +773,18 @@ export const useChatSession = () => {
       error.value = message
       activeAssistantId.value = null
       activeChatId.value = null
+      clearChatRunState(chatId)
       throw err
     } finally {
       sending.value = false
     }
   }
 
+  const sessionIdComputed = computed(() => historyId.value)
+
   return {
     historyId,
-    sessionId: computed(() => historyId.value),
+    sessionId: sessionIdComputed,
     messages,
     sending,
     streaming,
@@ -536,5 +793,8 @@ export const useChatSession = () => {
     setHistoryFromDetail,
     setHistoryId,
     sendMessage,
+    stopActiveChat,
+    canStop,
+    isCancelling,
   }
 }

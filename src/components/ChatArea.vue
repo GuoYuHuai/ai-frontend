@@ -52,9 +52,11 @@
                   </div>
                 </template>
                 <template v-else>
-                  <div v-if="messageText(message)" class="chat-message__text">
-                    <p class="chat-message__paragraph">{{ messageText(message) }}</p>
-                  </div>
+                  <div
+                    v-if="messageHtml(message)"
+                    class="chat-message__text chat-message__text--markdown"
+                    v-html="messageHtml(message)"
+                  />
                   <div
                     v-else-if="message.role === 'assistant' && message.status === 'streaming'"
                     class="chat-message__placeholder"
@@ -62,10 +64,22 @@
                     <el-icon class="chat-message__spinner"><Loading /></el-icon>
                     <span>助手正在思考…</span>
                   </div>
-                  <div v-else-if="message.content" class="chat-message__text">
-                    <p class="chat-message__paragraph">{{ message.content }}</p>
+                  <div
+                    v-else-if="message.role === 'assistant' && message.status === 'cancelled'"
+                    class="chat-message__placeholder chat-message__placeholder--stopped"
+                  >
+                    <el-icon class="chat-message__stop-icon"><CircleClose /></el-icon>
+                    <span>{{ stopStatusLabel(message) }}</span>
                   </div>
                 </template>
+
+                <div
+                  v-if="message.role === 'assistant' && message.status === 'cancelled' && messageHtml(message)"
+                  class="chat-message__status"
+                >
+                  <el-icon class="chat-message__status-icon"><CircleClose /></el-icon>
+                  <span>{{ stopStatusLabel(message) }}</span>
+                </div>
 
                 <ul v-if="message.attachments?.length" class="chat-message__attachments">
                   <li
@@ -259,7 +273,16 @@
 </template>
 
 <script setup lang="ts">
-import { CaretRight, Close, Download, Loading, Menu, Paperclip, Promotion } from '@element-plus/icons-vue'
+import {
+  CaretRight,
+  CircleClose,
+  Close,
+  Download,
+  Loading,
+  Menu,
+  Paperclip,
+  Promotion,
+} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, ref, toValue, watch, type MaybeRef } from 'vue'
 
@@ -268,6 +291,7 @@ import type { Attachment, ChatMessage, MessageContentSegment, TabKey } from '@/t
 import type { UploadTask } from '@/composables/useUploader'
 import { formatRelativeTime } from '@/utils/date'
 import { formatFileSize } from '@/utils/file'
+import { renderMarkdown } from '@/utils/md'
 
 const props = defineProps<{
   tab: TabKey
@@ -341,6 +365,7 @@ const messageClasses = (message: ChatMessage) => ({
   [`chat-message--${message.role}`]: true,
   'is-streaming': message.status === 'streaming',
   'is-error': message.status === 'error',
+  'is-cancelled': message.status === 'cancelled',
 })
 
 const avatarLabel = (role: ChatMessage['role']) => {
@@ -379,6 +404,17 @@ const messageText = (message: ChatMessage) => {
   return message.content ?? ''
 }
 
+const messageHtml = (message: ChatMessage) => {
+  const text = messageText(message)
+  if (hasRenderableText(text)) {
+    return renderMarkdown(text)
+  }
+  if (hasRenderableText(message.content)) {
+    return renderMarkdown(message.content as string)
+  }
+  return ''
+}
+
 const hasDetails = (message: ChatMessage) => {
   if (message.role !== 'assistant') return false
   return Boolean(processSegments(message).length || thinkSegments(message).length)
@@ -387,8 +423,27 @@ const hasDetails = (message: ChatMessage) => {
 const hasRenderableText = (value?: string | null) =>
   typeof value === 'string' && value.trim().length > 0
 
+const stopStatusValue = (message: ChatMessage): 'cancelling' | 'cancelled' | null => {
+  const meta = message.meta
+  if (!meta || typeof meta !== 'object') return null
+  const value = (meta as Record<string, unknown>).stopStatus
+  if (value === 'cancelling' || value === 'cancelled') {
+    return value
+  }
+  return null
+}
+
+const stopStatusLabel = (message: ChatMessage) => {
+  const status = stopStatusValue(message)
+  if (status === 'cancelling') {
+    return '正在终止对话…'
+  }
+  return '对话已终止'
+}
+
 const shouldDisplayMessage = (message: ChatMessage) => {
   if (message.status === 'error') return true
+  if (message.status === 'cancelled' && message.role === 'assistant') return true
   if (message.status === 'streaming' && message.role === 'assistant') return true
   if (textSegments(message).length) return true
   if (hasDetails(message)) return true
@@ -683,11 +738,93 @@ watch(
   font-size: 14px;
   line-height: 1.75;
   color: inherit;
+  word-break: break-word;
 }
 
-.chat-message__paragraph {
-  margin: 0;
-  white-space: pre-wrap;
+.chat-message__text--markdown :deep(p) {
+  margin: 0 0 12px;
+}
+
+.chat-message__text--markdown :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.chat-message__text--markdown :deep(ul),
+.chat-message__text--markdown :deep(ol) {
+  margin: 0 0 12px 20px;
+  padding: 0 0 0 12px;
+}
+
+.chat-message__text--markdown :deep(li) {
+  margin-bottom: 6px;
+}
+
+.chat-message__text--markdown :deep(li:last-child) {
+  margin-bottom: 0;
+}
+
+.chat-message__text--markdown :deep(code) {
+  font-family: 'SFMono-Regular', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
+    'Courier New', monospace;
+  background: rgba(148, 163, 184, 0.15);
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.chat-message--user .chat-message__text--markdown :deep(code) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.chat-message__text--markdown :deep(a) {
+  color: var(--ai-brand-primary);
+  text-decoration: underline;
+  text-decoration-color: rgba(51, 112, 255, 0.4);
+  word-break: break-word;
+}
+
+.chat-message__text--markdown :deep(pre) {
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: rgba(15, 23, 42, 0.08);
+  border-radius: 12px;
+  overflow-x: auto;
+  font-size: 13px;
+}
+
+.chat-message--user .chat-message__text--markdown :deep(pre) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.chat-message__text--markdown :deep(pre code) {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  white-space: pre;
+}
+
+.chat-message__text--markdown :deep(blockquote) {
+  margin: 0 0 12px;
+  padding-left: 12px;
+  border-left: 3px solid rgba(148, 163, 184, 0.4);
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__text--markdown :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+}
+
+.chat-message__text--markdown :deep(th),
+.chat-message__text--markdown :deep(td) {
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.chat-message__text--markdown :deep(.hljs) {
+  background: transparent;
 }
 
 .chat-message__placeholder {
@@ -699,6 +836,24 @@ watch(
 
 .chat-message--user .chat-message__placeholder {
   color: rgba(255, 255, 255, 0.85);
+}
+
+.chat-message__placeholder--stopped {
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__stop-icon,
+.chat-message__status-icon {
+  color: var(--ai-text-tertiary);
+}
+
+.chat-message__status {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
 }
 
 .chat-message__spinner {
