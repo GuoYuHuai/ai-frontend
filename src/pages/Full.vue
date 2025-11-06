@@ -48,12 +48,8 @@
           />
           <div v-else-if="hasValidToken" class="full-auth-status">
             <span class="full-auth-status__text">
-              已登录：<strong>{{ user?.name || user?.id || '未知用户' }}</strong>
+              当前用户：<strong>{{ currentUserLabel }}</strong>
             </span>
-            <el-button size="small" text :loading="autoLoginPending" @click="handleRetryLogin(true)">
-              重新登录
-            </el-button>
-            <el-button size="small" text type="danger" @click="handleLogout">退出</el-button>
           </div>
         </section>
         <ChatArea
@@ -190,7 +186,7 @@ import { createHistory, deleteHistory, editHistory, fetchHistoryDetail, fetchHis
 import { deleteFiles, fetchFileDetail, type FileDetailResponse } from '@/apis/upload'
 import { CHAT_FEATURE_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
-import type { Attachment, HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
+import type { Attachment, ChatMessage, HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
 import { useChatSession } from '@/composables/useChatSession'
 import { useUploader, UPLOAD_CANCELLED_MESSAGE } from '@/composables/useUploader'
 import type { UploadTask } from '@/composables/useUploader'
@@ -204,7 +200,7 @@ const route = useRoute()
 const sessionStore = useSessionStore()
 const uiStore = useUIStore()
 const chat = useChatSession()
-const { user, hasValidToken, autoLoading, autoError, autoLoginWithCookie, logout } = useAuth()
+const { user, hasValidToken, autoLoading, autoError, autoLoginWithCookie } = useAuth()
 const uploader = useUploader({
   chunkSize: 2 * 1024 * 1024,
   concurrency: 2,
@@ -295,12 +291,45 @@ const coerceIsoString = (value?: unknown): string => {
   return nowIsoString()
 }
 
-const buildAutoSessionTitle = (text: string): string => {
-  const normalized = text.replace(/\s+/g, ' ').trim()
-  if (!normalized) {
-    return DEFAULT_SESSION_TITLE
+const normalizeMessageText = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+const extractUserMessageText = (message: ChatMessage | null | undefined): string => {
+  if (!message) return ''
+  const segments = Array.isArray(message.segments) ? message.segments : []
+  const collected: string[] = []
+  segments.forEach((segment) => {
+    if (segment.type !== 'text' || typeof segment.content !== 'string') return
+    const normalized = normalizeMessageText(segment.content)
+    if (normalized) {
+      collected.push(normalized)
+    }
+  })
+  if (collected.length) {
+    return normalizeMessageText(collected.join(' '))
   }
-  return normalized.slice(0, 5)
+  if (typeof message.content === 'string') {
+    return normalizeMessageText(message.content)
+  }
+  return ''
+}
+
+const resolveLatestUserTitleCandidate = (
+  message: string,
+  historyMessages: ChatMessage[],
+): string | null => {
+  const normalizedCurrent = normalizeMessageText(message)
+  if (normalizedCurrent) {
+    return normalizedCurrent
+  }
+  const reversed = [...historyMessages].reverse()
+  for (const entry of reversed) {
+    if (entry.role !== 'user') continue
+    const text = extractUserMessageText(entry)
+    if (text) {
+      return text
+    }
+  }
+  return null
 }
 
 const shouldUseDefaultTitle = (name: string | null | undefined): boolean => {
@@ -336,19 +365,20 @@ const isIgnorableFileDeleteMessage = (message: string): boolean => {
 const determineTitleAfterMessage = async (
   historyId: string,
   message: string,
+  messages: ChatMessage[],
   current?: SessionItem | null,
-): Promise<string> => {
+): Promise<{ title: string; updated: boolean }> => {
   const existingTitle = current?.title ?? DEFAULT_SESSION_TITLE
-  const candidate = buildAutoSessionTitle(message)
+  const candidate = resolveLatestUserTitleCandidate(message, messages)
   if (!candidate || candidate === existingTitle) {
-    return existingTitle
+    return { title: existingTitle, updated: false }
   }
   try {
     await editHistory({ id: historyId, name: candidate })
-    return candidate
+    return { title: candidate, updated: true }
   } catch (error) {
     console.error('[history] failed to auto rename session', error)
-    return existingTitle
+    return { title: existingTitle, updated: false }
   }
 }
 
@@ -446,17 +476,6 @@ const persistHistoryAttachments = (id: string, attachments: Attachment[]) => {
     }
   }
   persistAttachmentMap()
-}
-
-const clearPersistedAttachments = () => {
-  persistedAttachmentMap.value = {}
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.removeItem(HISTORY_FILE_STORAGE_KEY)
-    } catch (error) {
-      console.warn('[history] failed to clear attachment cache', error)
-    }
-  }
 }
 
 const applyHistoryAttachments = (list: unknown, options: { mergePersisted?: boolean } = {}) => {
@@ -806,6 +825,15 @@ watch(
 
 const sessions = computed(() => sessionStore.sessions)
 
+const currentUserLabel = computed(() => {
+  const profile = user.value
+  const name = typeof profile?.name === 'string' ? profile.name.trim() : ''
+  if (name) return name
+  const id = typeof profile?.id === 'string' ? profile.id.trim() : ''
+  if (id) return id
+  return '未知用户'
+})
+
 const draft = ref('')
 
 const uploadTasks = computed<UploadTask[]>(() => uploader.tasks.value)
@@ -1098,24 +1126,6 @@ const clearDraftAndUploads = () => {
   }
 }
 
-const handleLogout = () => {
-  logout()
-  chat.reset()
-  uploader.clear()
-  draft.value = ''
-  clearPersistedAttachments()
-  applyHistoryAttachments([], { mergePersisted: false })
-  sessionStore.setSessions([])
-  sessionStore.setHasMore(false)
-  historiesInitialized.value = false
-  historyDetailLoading.value = false
-  latestHistoryDetailId.value = null
-  autoLoginState.value = 'idle'
-  ElMessage.success('已退出登录')
-  router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
-  void attemptAutoLogin({ silent: true })
-}
-
 const handleNewSession = async () => {
   clearDraftAndUploads()
   const createdId = await createAndActivateHistory()
@@ -1200,7 +1210,7 @@ const handleRemoveAttachment = async (taskId: string) => {
 
 const handleSubmit = async (value: string) => {
   const text = value.trim()
-  if (!text) return
+  if (!text && attachmentsForSend.value.length === 0) return
   if (currentTab.value !== 'qa') return
   if (!chatEnabled) {
     ElMessage.info('对话功能尚未接入后端接口，当前仅支持测试附件上传能力')
@@ -1228,15 +1238,23 @@ const handleSubmit = async (value: string) => {
     })
     const existing = sessionStore.sessions.find((item) => item.session_id === historyId)
     const now = nowIsoString()
-    const title = await determineTitleAfterMessage(historyId, text, existing)
+    const titleResult = await determineTitleAfterMessage(
+      historyId,
+      text,
+      chat.messages.value,
+      existing,
+    )
     sessionStore.upsertSession({
       session_id: historyId,
-      title,
+      title: titleResult.title,
       tab: existing?.tab ?? 'qa',
       created: existing?.created ?? now,
       last_active: now,
       favorite: existing?.favorite,
     })
+    if (titleResult.updated) {
+      await loadHistoryList({ page: 1, reset: true })
+    }
     if (attachmentsForSend.value.length) {
       const mergedAttachments = mergeAttachmentList(historyFiles.value, attachmentsForSend.value)
       historyFiles.value = mergedAttachments

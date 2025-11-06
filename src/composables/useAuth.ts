@@ -47,7 +47,7 @@ export const useAuth = () => {
   }
 
   const autoLoginWithCookie = async (options: { force?: boolean } = {}): Promise<UserProfile | null> => {
-    if (!options.force && userStore.hasValidToken) {
+    if (!options.force && userStore.hasValidToken && userStore.profile) {
       return userStore.profile
     }
     if (autoLoading.value) {
