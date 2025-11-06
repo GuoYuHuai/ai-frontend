@@ -13,6 +13,8 @@
             @select="handleSessionSelect"
             @create="handleNewSession"
             @search="handleSearch"
+            @rename="handleRenameSession"
+            @delete="handleDeleteSession"
           />
         </div>
       </aside>
@@ -46,6 +48,7 @@
           :messages="chat.messages"
           :upload-tasks="uploadTasks"
           :attachments="completedAttachments"
+          :history-files="historyFiles"
           :is-streaming="chat.streaming"
           :is-sending="chat.sending"
           :chat-enabled="chatEnabled"
@@ -53,6 +56,8 @@
           @use-example="handleExample"
           @toggle-sidebar="openDrawer"
           @remove-attachment="handleRemoveAttachment"
+          @view-attachment="handleViewAttachmentDetail"
+          @delete-attachment="handleDeleteAttachment"
         />
         <InputBar
           v-model="draft"
@@ -84,6 +89,8 @@
           @select="handleSessionSelect"
           @create="handleNewSession"
           @search="handleSearch"
+          @rename="handleRenameSession"
+          @delete="handleDeleteSession"
         />
       </div>
     </el-drawer>
@@ -97,11 +104,66 @@
         </el-button>
       </template>
     </el-dialog>
+    <el-dialog
+      v-model="fileDetailDialogVisible"
+      :title="`附件详情：${fileDetailName || ''}`"
+      width="480px"
+    >
+      <el-skeleton v-if="fileDetailLoading" :rows="4" animated />
+      <template v-else>
+        <el-alert
+          v-if="fileDetailError"
+          :closable="false"
+          type="error"
+          :title="fileDetailError"
+          class="full-file-detail__alert"
+          show-icon
+        />
+        <div v-if="fileDetailData" class="full-file-detail">
+          <div class="full-file-detail__row">
+            <span class="full-file-detail__label">文件名</span>
+            <span class="full-file-detail__value">
+              {{ fileDetailData.file_name || fileDetailName || '未知文件' }}
+            </span>
+          </div>
+          <div class="full-file-detail__row">
+            <span class="full-file-detail__label">文件大小</span>
+            <span class="full-file-detail__value">
+              {{ formatFileSize(fileDetailData.size ?? 0) }}
+            </span>
+          </div>
+          <div v-if="fileDetailData.file_ext" class="full-file-detail__row">
+            <span class="full-file-detail__label">扩展名</span>
+            <span class="full-file-detail__value">{{ fileDetailData.file_ext }}</span>
+          </div>
+          <div v-if="fileDetailData.mime_type" class="full-file-detail__row">
+            <span class="full-file-detail__label">MIME</span>
+            <span class="full-file-detail__value">{{ fileDetailData.mime_type }}</span>
+          </div>
+          <div v-if="fileDetailData.hash" class="full-file-detail__row">
+            <span class="full-file-detail__label">SHA256</span>
+            <span class="full-file-detail__value full-file-detail__value--monospace">
+              {{ fileDetailData.hash }}
+            </span>
+          </div>
+          <div v-if="fileDetailData.created_at" class="full-file-detail__row">
+            <span class="full-file-detail__label">上传时间</span>
+            <span class="full-file-detail__value">
+              {{ formatDateTime(fileDetailData.created_at) }}
+            </span>
+          </div>
+        </div>
+        <p v-else-if="!fileDetailError" class="full-file-detail__empty">暂无详情可显示</p>
+      </template>
+      <template #footer>
+        <el-button @click="fileDetailDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -109,15 +171,18 @@ import ChatArea from '@/components/ChatArea.vue'
 import HistoryList from '@/components/HistoryList.vue'
 import InputBar from '@/components/InputBar.vue'
 import SidebarNav from '@/components/SidebarNav.vue'
-import { createHistory, fetchHistoryDetail, fetchHistoryList } from '@/apis/history'
+import { createHistory, deleteHistory, editHistory, fetchHistoryDetail, fetchHistoryList } from '@/apis/history'
+import { deleteFiles, fetchFileDetail, type FileDetailResponse } from '@/apis/upload'
 import { CHAT_FEATURE_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
-import type { HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
+import type { Attachment, HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
 import { useChatSession } from '@/composables/useChatSession'
-import { useUploader } from '@/composables/useUploader'
+import { useUploader, UPLOAD_CANCELLED_MESSAGE } from '@/composables/useUploader'
 import type { UploadTask } from '@/composables/useUploader'
 import { useSessionStore } from '@/store/sessionStore'
 import { useUIStore } from '@/store/uiStore'
+import { formatDateTime } from '@/utils/date'
+import { formatFileSize } from '@/utils/file'
 
 const router = useRouter()
 const route = useRoute()
@@ -134,8 +199,151 @@ const chatEnabled = CHAT_FEATURE_ENABLED
 const ottDialogVisible = ref(false)
 const ottValue = ref('')
 const redeemingOtt = ref(false)
+const historyFiles = ref<Attachment[]>([])
+const fileDetailDialogVisible = ref(false)
+const fileDetailLoading = ref(false)
+const fileDetailError = ref<string | null>(null)
+const fileDetailData = ref<FileDetailResponse | null>(null)
+const fileDetailName = ref('')
+
+const DEFAULT_SESSION_TITLE = '新建会话'
+const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000
+const TIMESTAMP_NAME_PATTERN =
+  /^\d{4}(?:[-/年]\d{1,2}){2}(?:[ T日]\d{1,2}:\d{1,2}(?::\d{1,2})?)?$/
+const TIMESTAMP_ALLOWED_CHAR_PATTERN = /^[\d\s:._\-年月日/]+$/
 
 const nowIsoString = () => new Date().toISOString()
+
+const coerceIsoString = (value?: unknown): string => {
+  if (value instanceof Date) {
+    return value.toISOString()
+  }
+  if (typeof value === 'number') {
+    const numeric = value < 1e12 ? value * 1000 : value
+    return new Date(numeric).toISOString()
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) {
+      return nowIsoString()
+    }
+    const numeric = Number(trimmed)
+    if (!Number.isNaN(numeric)) {
+      const normalized = numeric < 1e12 ? numeric * 1000 : numeric
+      return new Date(normalized).toISOString()
+    }
+    const parsed = Date.parse(trimmed)
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toISOString()
+    }
+  }
+  return nowIsoString()
+}
+
+const isDefaultTitle = (value?: string | null): boolean => {
+  if (!value) return true
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  return trimmed === DEFAULT_SESSION_TITLE
+}
+
+const buildAutoSessionTitle = (text: string): string => {
+  const normalized = text.replace(/\s+/g, ' ').trim()
+  if (!normalized) {
+    return DEFAULT_SESSION_TITLE
+  }
+  const preview = normalized.slice(0, 5)
+  return normalized.length > 5 ? `${preview}...` : preview
+}
+
+const parsePotentialTimestamp = (value: string): number | null => {
+  if (!value) return null
+  const numeric = Number(value)
+  if (!Number.isNaN(numeric)) {
+    const normalized = numeric < 1e12 ? numeric * 1000 : numeric
+    return normalized
+  }
+  const sanitized = value
+    .replace(/[年月]/g, '-')
+    .replace(/[日]/g, ' ')
+    .replace(/\//g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!sanitized) return null
+  const isoCandidate = sanitized.includes(' ') ? sanitized.replace(' ', 'T') : sanitized
+  const parsed = Date.parse(isoCandidate)
+  return Number.isNaN(parsed) ? null : parsed
+}
+
+const looksLikeAutoTimestamp = (name: string, createdIso: string): boolean => {
+  const trimmed = name.trim()
+  if (!trimmed) return true
+  const isNumericOnly = /^\d+$/.test(trimmed)
+  const matchesPattern = TIMESTAMP_NAME_PATTERN.test(trimmed)
+  const matchesLoosePattern = TIMESTAMP_ALLOWED_CHAR_PATTERN.test(trimmed)
+  if (!isNumericOnly && !matchesPattern && !matchesLoosePattern) {
+    return false
+  }
+  const parsedName = parsePotentialTimestamp(trimmed)
+  if (parsedName == null) return true
+  const createdValue = Date.parse(createdIso)
+  if (Number.isNaN(createdValue)) return true
+  return Math.abs(parsedName - createdValue) <= TIMESTAMP_TOLERANCE_MS
+}
+
+const shouldUseDefaultTitle = (name: string | null | undefined, createdIso: string): boolean => {
+  if (!name) return true
+  const trimmed = name.trim()
+  if (!trimmed) return true
+  if (trimmed === DEFAULT_SESSION_TITLE) return true
+  if (looksLikeAutoTimestamp(trimmed, createdIso)) return true
+  return false
+}
+
+const extractErrorMessage = (error: unknown, fallback: string): string => {
+  if (error instanceof Error && error.message) {
+    return error.message
+  }
+  if (typeof error === 'string' && error) {
+    return error
+  }
+  if (
+    typeof error === 'object' &&
+    error &&
+    'message' in error &&
+    typeof (error as Record<string, unknown>).message === 'string'
+  ) {
+    return (error as Record<string, unknown>).message as string
+  }
+  return fallback
+}
+
+const isIgnorableFileDeleteMessage = (message: string): boolean => {
+  if (!message) return false
+  return /任务不存在|not\s*found/i.test(message)
+}
+
+const determineTitleAfterMessage = async (
+  historyId: string,
+  message: string,
+  current?: SessionItem | null,
+): Promise<string> => {
+  const existingTitle = current?.title ?? DEFAULT_SESSION_TITLE
+  if (!isDefaultTitle(existingTitle)) {
+    return existingTitle
+  }
+  const candidate = buildAutoSessionTitle(message)
+  if (!candidate || candidate === existingTitle) {
+    return existingTitle
+  }
+  try {
+    await editHistory({ id: historyId, name: candidate })
+    return candidate
+  } catch (error) {
+    console.error('[history] failed to auto rename session', error)
+    return existingTitle
+  }
+}
 
 interface HistoryLike {
   id: string
@@ -144,12 +352,46 @@ interface HistoryLike {
   updated_at?: string
 }
 
+const normalizeAttachmentRecord = (value: unknown): Attachment | null => {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const fileId =
+    (typeof record.file_id === 'string' && record.file_id) ||
+    (typeof record.id === 'string' && record.id) ||
+    null
+  const filename =
+    (typeof record.filename === 'string' && record.filename) ||
+    (typeof record.file_name === 'string' && record.file_name) ||
+    null
+  const sizeValue = record.size ?? record.file_size
+  const size = typeof sizeValue === 'number' && Number.isFinite(sizeValue) ? sizeValue : 0
+  const mime = typeof record.mime === 'string' ? record.mime : undefined
+  if (!fileId || !filename) return null
+  return {
+    file_id: fileId,
+    filename,
+    size,
+    mime,
+  }
+}
+
+const applyHistoryAttachments = (list: unknown) => {
+  historyFiles.value = Array.isArray(list)
+    ? list
+        .map((item) => normalizeAttachmentRecord(item))
+        .filter((item): item is Attachment => Boolean(item))
+    : []
+}
+
 const mapHistoryToSession = (item: HistoryLike): SessionItem => {
-  const created = item.created_at ?? nowIsoString()
-  const updated = item.updated_at ?? created
+  const created = coerceIsoString(item.created_at)
+  const updatedSource = item.updated_at ?? item.created_at ?? created
+  const updated = coerceIsoString(updatedSource)
+  const rawName = typeof item.name === 'string' ? item.name : ''
+  const title = shouldUseDefaultTitle(rawName, created) ? DEFAULT_SESSION_TITLE : rawName.trim()
   return {
     session_id: item.id,
-    title: item.name && item.name.trim() ? item.name : '未命名对话',
+    title,
     tab: 'qa',
     created,
     last_active: updated,
@@ -201,6 +443,7 @@ const loadHistoryDetail = async (id: string) => {
     const detail: HistoryDetail = await fetchHistoryDetail({ id })
     if (latestHistoryDetailId.value !== id) return
     chat.setHistoryFromDetail(detail)
+    applyHistoryAttachments(detail.final_file_list)
     sessionStore.upsertSession(
       mapHistoryToSession({
         id: detail.id,
@@ -213,6 +456,7 @@ const loadHistoryDetail = async (id: string) => {
     if (latestHistoryDetailId.value !== id) return
     console.error('[history] failed to load detail', error)
     chat.setHistoryId(id, { reset: true })
+    applyHistoryAttachments([])
   } finally {
     if (latestHistoryDetailId.value === id) {
       historyDetailLoading.value = false
@@ -237,8 +481,23 @@ const createAndActivateHistory = async (): Promise<string | null> => {
       created_at: created.created_at,
       updated_at: created.updated_at,
     })
-    sessionStore.upsertSession(summary)
+    const useDefaultTitle = shouldUseDefaultTitle(created.name, summary.created)
+    const normalizedSummary = useDefaultTitle
+      ? { ...summary, title: DEFAULT_SESSION_TITLE }
+      : summary
+    sessionStore.upsertSession(normalizedSummary)
+    if (useDefaultTitle) {
+      const original = typeof created.name === 'string' ? created.name.trim() : ''
+      if (original && original !== DEFAULT_SESSION_TITLE) {
+        try {
+          await editHistory({ id: created.id, name: DEFAULT_SESSION_TITLE })
+        } catch (renameError) {
+          console.warn('[history] failed to normalize initial title', renameError)
+        }
+      }
+    }
     chat.setHistoryId(created.id, { reset: true })
+    applyHistoryAttachments([])
     historiesInitialized.value = true
     return created.id
   } catch (error) {
@@ -306,6 +565,7 @@ watch(
     if (!id) {
       latestHistoryDetailId.value = null
       chat.setHistoryId(null, { reset: true })
+      applyHistoryAttachments([])
       return
     }
     if (id !== previous) {
@@ -332,6 +592,7 @@ watch(
       historiesInitialized.value = false
       sessionStore.setSessions([])
       chat.reset()
+      applyHistoryAttachments([])
     } else if (!historiesInitialized.value) {
       void loadHistoryList()
     }
@@ -426,6 +687,15 @@ watch(isMobile, (value) => {
   }
 })
 
+watch(fileDetailDialogVisible, (visible) => {
+  if (!visible) {
+    fileDetailData.value = null
+    fileDetailError.value = null
+    fileDetailLoading.value = false
+    fileDetailName.value = ''
+  }
+})
+
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const handleTabChange = (tab: TabKey) => {
@@ -437,6 +707,180 @@ const handleTabChange = (tab: TabKey) => {
 const handleSessionSelect = (targetSessionId: string) => {
   router.push({ path: `/session/${targetSessionId}`, query: { tab: currentTab.value } })
   drawerVisible.value = false
+}
+
+const ensureAuthenticated = () => {
+  if (hasValidToken.value) return true
+  ElMessage.warning('请先兑换 OTT 登录后再执行该操作')
+  ottDialogVisible.value = true
+  return false
+}
+
+const handleRenameSession = async (targetSessionId: string) => {
+  if (!ensureAuthenticated()) return
+  const current = sessionStore.sessions.find((item) => item.session_id === targetSessionId)
+  let promptResult: { value: string } | undefined
+  try {
+    promptResult = await ElMessageBox.prompt('请输入新的会话名称', '重命名会话', {
+      inputValue: current?.title ?? '',
+      inputPlaceholder: DEFAULT_SESSION_TITLE,
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      closeOnClickModal: false,
+    })
+  } catch (error) {
+    if (
+      (typeof error === 'object' && error && 'action' in error) ||
+      error === 'cancel' ||
+      error === 'close'
+    ) {
+      return
+    }
+    console.error('[history] failed to open rename prompt', error)
+    ElMessage.error('无法打开重命名弹窗，请稍后重试')
+    return
+  }
+
+  const name = promptResult?.value?.trim()
+  if (!name) {
+    ElMessage.warning('会话名称不能为空')
+    return
+  }
+
+  try {
+    await editHistory({ id: targetSessionId, name })
+    const now = nowIsoString()
+    const updated: SessionItem = {
+      session_id: targetSessionId,
+      title: name,
+      tab: current?.tab ?? 'qa',
+      created: current?.created ?? now,
+      last_active: current?.last_active ?? now,
+      favorite: current?.favorite,
+    }
+    sessionStore.upsertSession(updated)
+    await loadHistoryList()
+    ElMessage.success('会话名称已更新')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '重命名失败，请稍后重试'
+    ElMessage.error(message)
+  }
+}
+
+const handleDeleteSession = async (targetSessionId: string) => {
+  if (!ensureAuthenticated()) return
+  const current = sessionStore.sessions.find((item) => item.session_id === targetSessionId)
+  try {
+    await ElMessageBox.confirm(
+      `确定要删除会话“${current?.title || DEFAULT_SESSION_TITLE}”吗？删除后不可恢复。`,
+      '删除会话',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        closeOnClickModal: false,
+      },
+    )
+  } catch (error) {
+    if (
+      (typeof error === 'object' && error && 'action' in error) ||
+      error === 'cancel' ||
+      error === 'close'
+    ) {
+      return
+    }
+    console.error('[history] failed to open delete confirm', error)
+    ElMessage.error('无法打开删除弹窗，请稍后重试')
+    return
+  }
+
+  try {
+    await deleteHistory({ id_list: [targetSessionId] })
+    sessionStore.removeSession(targetSessionId)
+    if (sessionId.value === targetSessionId) {
+      chat.reset()
+      applyHistoryAttachments([])
+      router.push({ path: '/full', query: { tab: currentTab.value } })
+    }
+    await loadHistoryList()
+    ElMessage.success('会话已删除')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '删除失败，请稍后重试'
+    ElMessage.error(message)
+  }
+}
+
+const handleViewAttachmentDetail = async (attachment: Attachment) => {
+  if (!ensureAuthenticated()) return
+  fileDetailDialogVisible.value = true
+  fileDetailLoading.value = true
+  fileDetailError.value = null
+  fileDetailData.value = null
+  fileDetailName.value = attachment.filename
+  try {
+    const detail = await fetchFileDetail({ id: attachment.file_id })
+    fileDetailData.value = detail
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '获取附件详情失败'
+    fileDetailError.value = message
+    ElMessage.error(message)
+  } finally {
+    fileDetailLoading.value = false
+  }
+}
+
+const handleDeleteAttachment = async (attachment: Attachment) => {
+  if (!ensureAuthenticated()) return
+  const removeLocalAttachment = () => {
+    historyFiles.value = historyFiles.value.filter((item) => item.file_id !== attachment.file_id)
+    if (fileDetailDialogVisible.value && fileDetailName.value === attachment.filename) {
+      fileDetailDialogVisible.value = false
+    }
+  }
+  const refreshHistoryDetail = async () => {
+    if (sessionId.value) {
+      await loadHistoryDetail(sessionId.value)
+    }
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确定要删除附件“${attachment.filename}”吗？删除后不可恢复。`,
+      '删除附件',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        closeOnClickModal: false,
+      },
+    )
+  } catch (error) {
+    if (
+      (typeof error === 'object' && error && 'action' in error) ||
+      error === 'cancel' ||
+      error === 'close'
+    ) {
+      return
+    }
+    console.error('[file] failed to open delete confirm', error)
+    ElMessage.error('无法打开删除弹窗，请稍后重试')
+    return
+  }
+
+  try {
+    await deleteFiles({ final_file_id_list: [attachment.file_id] })
+    removeLocalAttachment()
+    await refreshHistoryDetail()
+    ElMessage.success('附件已删除')
+  } catch (error) {
+    const message = extractErrorMessage(error, '附件删除失败，请稍后重试')
+    if (isIgnorableFileDeleteMessage(message)) {
+      removeLocalAttachment()
+      await refreshHistoryDetail()
+      ElMessage.success('附件已删除')
+      return
+    }
+    ElMessage.error(message)
+  }
 }
 
 const clearDraftAndUploads = () => {
@@ -458,6 +902,7 @@ const handleRedeemOtt = async () => {
     const displayName = profile?.name || profile?.id || '已登录'
     ElMessage.success(`已登录：${displayName}`)
     chat.reset()
+    applyHistoryAttachments([])
     clearDraftAndUploads()
     historiesInitialized.value = false
     await loadHistoryList()
@@ -478,6 +923,7 @@ const handleLogout = () => {
   chat.reset()
   uploader.clear()
   draft.value = ''
+  applyHistoryAttachments([])
   sessionStore.setSessions([])
   sessionStore.setHasMore(false)
   historiesInitialized.value = false
@@ -495,6 +941,7 @@ const handleNewSession = async () => {
     router.push({ path: `/session/${createdId}`, query: { tab: DEFAULT_TAB } })
   } else {
     chat.reset()
+    applyHistoryAttachments([])
     router.push({ path: '/full', query: { tab: DEFAULT_TAB } })
   }
 }
@@ -528,6 +975,9 @@ const handleFileChange = (event: Event) => {
         .waitForTask(task.id)
         .catch((error) => {
           const message = error instanceof Error ? error.message : '上传失败'
+          if (message === UPLOAD_CANCELLED_MESSAGE) {
+            return
+          }
           ElMessage.error(message)
         })
     }
@@ -535,8 +985,39 @@ const handleFileChange = (event: Event) => {
   target.value = ''
 }
 
-const handleRemoveAttachment = (taskId: string) => {
-  uploader.removeTask(taskId)
+const handleRemoveAttachment = async (taskId: string) => {
+  const task = uploadTasks.value.find((item) => item.id === taskId)
+  if (!task) return
+  if (task.status === 'uploading') {
+    ElMessage.info('文件正在上传，暂时无法删除')
+    return
+  }
+
+  const removeLocalTask = () => {
+    uploader.removeTask(taskId)
+  }
+
+  const fileId = task.fileId ?? task.attachment?.file_id
+  if (!fileId) {
+    removeLocalTask()
+    return
+  }
+
+  if (!ensureAuthenticated()) return
+
+  try {
+    await deleteFiles({ final_file_id_list: [fileId] })
+    removeLocalTask()
+    ElMessage.success('附件已移除')
+  } catch (error) {
+    const message = extractErrorMessage(error, '附件删除失败，请稍后重试')
+    if (isIgnorableFileDeleteMessage(message)) {
+      removeLocalTask()
+      ElMessage.success('附件已移除')
+      return
+    }
+    ElMessage.error(message)
+  }
 }
 
 const handleSubmit = async (value: string) => {
@@ -570,12 +1051,14 @@ const handleSubmit = async (value: string) => {
     })
     const existing = sessionStore.sessions.find((item) => item.session_id === historyId)
     const now = nowIsoString()
+    const title = await determineTitleAfterMessage(historyId, text, existing)
     sessionStore.upsertSession({
       session_id: historyId,
-      title: existing?.title ?? '未命名对话',
+      title,
       tab: existing?.tab ?? 'qa',
       created: existing?.created ?? now,
       last_active: now,
+      favorite: existing?.favorite,
     })
     clearDraftAndUploads()
   } catch (error) {
@@ -696,6 +1179,47 @@ const handleSearch = (keyword: string) => {
 
 .full-file-input {
   display: none;
+}
+
+.full-file-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.full-file-detail__row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ai-surface-muted);
+}
+
+.full-file-detail__label {
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.full-file-detail__value {
+  font-size: 14px;
+  color: var(--ai-text-primary);
+  word-break: break-all;
+}
+
+.full-file-detail__value--monospace {
+  font-family: 'Fira Code', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 13px;
+}
+
+.full-file-detail__empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ai-text-secondary);
+}
+
+.full-file-detail__alert {
+  margin-bottom: 12px;
 }
 
 @media (max-width: 1439px) {

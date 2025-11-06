@@ -38,15 +38,39 @@
                 :key="item.session_id"
                 class="history-list__item"
                 :class="{ 'is-active': item.session_id === activeSessionId }"
-                @click="emit('select', item.session_id)"
               >
-                <div class="history-list__item-main">
-                  <span class="history-list__item-title">{{ item.title || defaultTitle(item.tab) }}</span>
-                  <el-tag v-if="item.favorite" size="small" type="warning" effect="plain">收藏</el-tag>
+                <div class="history-list__item-body" @click="emit('select', item.session_id)">
+                  <div class="history-list__item-main">
+                    <span class="history-list__item-title">{{ item.title || defaultTitle(item.tab) }}</span>
+                    <el-tag v-if="item.favorite" size="small" type="warning" effect="plain">收藏</el-tag>
+                  </div>
+                  <div class="history-list__item-meta">
+                    <span class="history-list__item-tab">{{ tabLabel(item.tab) }}</span>
+                    <span class="history-list__item-time">{{ formatRelativeTime(item.last_active) }}</span>
+                  </div>
                 </div>
-                <div class="history-list__item-meta">
-                  <span class="history-list__item-tab">{{ tabLabel(item.tab) }}</span>
-                  <span class="history-list__item-time">{{ formatRelativeTime(item.last_active) }}</span>
+                <div class="history-list__item-actions">
+                  <el-tooltip content="重命名" placement="top">
+                    <el-button
+                      text
+                      circle
+                      size="small"
+                      @click.stop="emit('rename', item.session_id)"
+                    >
+                      <el-icon><Edit /></el-icon>
+                    </el-button>
+                  </el-tooltip>
+                  <el-tooltip content="删除" placement="top">
+                    <el-button
+                      text
+                      circle
+                      size="small"
+                      type="danger"
+                      @click.stop="emit('delete', item.session_id)"
+                    >
+                      <el-icon><Delete /></el-icon>
+                    </el-button>
+                  </el-tooltip>
                 </div>
               </li>
             </ul>
@@ -58,11 +82,13 @@
 </template>
 
 <script setup lang="ts">
-import { Search } from '@element-plus/icons-vue'
+import { Delete, Edit, Search } from '@element-plus/icons-vue'
 import { computed, ref, watch } from 'vue'
 
 import type { SessionItem, TabKey } from '@/types'
 import { formatRelativeTime, getDateGroupLabel } from '@/utils/date'
+
+const DEFAULT_SESSION_TITLE = '新建会话'
 
 type SessionGroup = {
   label: string
@@ -88,6 +114,8 @@ const emit = defineEmits<{
   (event: 'select', sessionId: string): void
   (event: 'create'): void
   (event: 'search', keyword: string): void
+  (event: 'rename', sessionId: string): void
+  (event: 'delete', sessionId: string): void
 }>()
 
 const keyword = ref('')
@@ -130,7 +158,7 @@ watch(
 
 const tabLabel = (tab: TabKey) => TAB_LABELS[tab]
 
-const defaultTitle = (tab: TabKey) => `${TAB_LABELS[tab]}会话`
+const defaultTitle = (tab: TabKey) => (tab === 'qa' ? DEFAULT_SESSION_TITLE : `${TAB_LABELS[tab]}会话`)
 </script>
 
 <style scoped>
@@ -195,11 +223,10 @@ const defaultTitle = (tab: TabKey) => `${TAB_LABELS[tab]}会话`
   border-radius: 10px;
   padding: 10px 12px;
   background-color: var(--ai-surface-muted);
-  cursor: pointer;
   transition: background-color 0.2s ease, box-shadow 0.2s ease;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  gap: 12px;
 }
 
 .history-list__item:hover {
@@ -209,6 +236,14 @@ const defaultTitle = (tab: TabKey) => `${TAB_LABELS[tab]}会话`
 .history-list__item.is-active {
   background-color: var(--ai-surface-active);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+.history-list__item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  cursor: pointer;
 }
 
 .history-list__item-main {
@@ -232,6 +267,12 @@ const defaultTitle = (tab: TabKey) => `${TAB_LABELS[tab]}会话`
   justify-content: space-between;
   font-size: 12px;
   color: var(--ai-text-secondary);
+}
+
+.history-list__item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .history-list__empty {
