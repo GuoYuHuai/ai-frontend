@@ -124,6 +124,18 @@ const mergeTextContent = (existing: string, incoming: string): string => {
   return existing + incoming
 }
 
+const findLastIndexOfType = (
+  segments: MessageContentSegment[],
+  type: MessageContentSegment['type'],
+): number => {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (segments[index]?.type === type) {
+      return index
+    }
+  }
+  return -1
+}
+
 const normalizeSegmentSequence = (segments: MessageContentSegment[]): MessageContentSegment[] => {
   const result: MessageContentSegment[] = []
 
@@ -155,10 +167,11 @@ const normalizeSegmentSequence = (segments: MessageContentSegment[]): MessageCon
     }
 
     if (segment.type === 'think') {
-      const last = result[result.length - 1]
-      if (last?.type === 'think') {
-        last.content = mergeTextContent(last.content, segment.content)
-        last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
+      const targetIndex = findLastIndexOfType(result, 'think')
+      if (targetIndex >= 0) {
+        const existing = result[targetIndex]
+        existing.content = mergeTextContent(existing.content, segment.content)
+        existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
       } else {
         result.push({ ...segment })
       }
@@ -166,10 +179,11 @@ const normalizeSegmentSequence = (segments: MessageContentSegment[]): MessageCon
     }
 
     if (segment.type === 'text') {
-      const last = result[result.length - 1]
-      if (last?.type === 'text') {
-        last.content = mergeTextContent(last.content, segment.content)
-        last.info = { ...(last.info ?? {}), ...(segment.info ?? {}) }
+      const targetIndex = findLastIndexOfType(result, 'text')
+      if (targetIndex >= 0) {
+        const existing = result[targetIndex]
+        existing.content = mergeTextContent(existing.content, segment.content)
+        existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
       } else {
         result.push({ ...segment })
       }

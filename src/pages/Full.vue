@@ -9,12 +9,15 @@
           <HistoryList
             :sessions="sessions"
             :loading="sessionStore.loading"
+            :loading-more="historyLoadingMore"
+            :has-more="historyHasMore"
             :active-session-id="sessionId"
             @select="handleSessionSelect"
             @create="handleNewSession"
             @search="handleSearch"
             @rename="handleRenameSession"
             @delete="handleDeleteSession"
+            @load-more="loadMoreHistories"
           />
         </div>
       </aside>
@@ -54,6 +57,7 @@
           </div>
         </section>
         <ChatArea
+          class="full-main__chat"
           :tab="currentTab"
           :session-id="sessionId"
           :is-mobile="isMobile"
@@ -72,6 +76,7 @@
           @delete-attachment="handleDeleteAttachment"
         />
         <InputBar
+          class="full-main__input"
           v-model="draft"
           v-model:thinking-enabled="thinkingEnabled"
           :disabled="inputDisabled"
@@ -98,12 +103,15 @@
         <HistoryList
           :sessions="sessions"
           :loading="sessionStore.loading"
+          :loading-more="historyLoadingMore"
+          :has-more="historyHasMore"
           :active-session-id="sessionId"
           @select="handleSessionSelect"
           @create="handleNewSession"
           @search="handleSearch"
           @rename="handleRenameSession"
           @delete="handleDeleteSession"
+          @load-more="loadMoreHistories"
         />
       </div>
     </el-drawer>
@@ -254,6 +262,7 @@ const fileDetailData = ref<FileDetailResponse | null>(null)
 const fileDetailName = ref('')
 
 const DEFAULT_SESSION_TITLE = '新建会话'
+const HISTORY_PAGE_SIZE = 20
 const nowIsoString = () => new Date().toISOString()
 
 const coerceIsoString = (value?: unknown): string => {
@@ -509,11 +518,42 @@ const latestHistoryDetailId = ref<string | null>(null)
 const TABS: TabKey[] = ['qa', 'write', 'kb', 'data', 'meeting', 'vision']
 const DEFAULT_TAB: TabKey = 'qa'
 
-const loadHistoryList = async () => {
+const historyPage = ref(0)
+const historyHasMore = ref(true)
+const historyLoadingMore = ref(false)
+
+interface LoadHistoryOptions {
+  page?: number
+  append?: boolean
+  reset?: boolean
+}
+
+const loadHistoryList = async (options: LoadHistoryOptions = {}) => {
   if (!hasValidToken.value) return
-  sessionStore.setLoading(true)
+  const { page = options.append ? historyPage.value + 1 : 1, append = false, reset = false } = options
+  if (append) {
+    if (!historyHasMore.value || historyLoadingMore.value) {
+      return
+    }
+  }
+  if (reset) {
+    historyPage.value = 0
+    historyHasMore.value = true
+    sessionStore.setHasMore(true)
+    if (!append) {
+      sessionStore.setSessions([])
+    }
+  }
+
+  const isLoadMore = append && page > 1
+  if (isLoadMore) {
+    historyLoadingMore.value = true
+  } else {
+    sessionStore.setLoading(true)
+  }
+
   try {
-    const response = await fetchHistoryList({ page: 1, page_size: 100 })
+    const response = await fetchHistoryList({ page, page_size: HISTORY_PAGE_SIZE })
     const list = Array.isArray(response.items) ? response.items : []
     const mapped: SessionItem[] = list
       .filter((item): item is HistorySummary => Boolean(item && typeof item.id === 'string'))
@@ -525,18 +565,39 @@ const loadHistoryList = async () => {
           updated_at: item.updated_at,
         }),
       )
-    sessionStore.setSessions(mapped)
-    if (typeof response.total === 'number') {
-      sessionStore.setHasMore(mapped.length < response.total)
+
+    if (append) {
+      sessionStore.appendSessions(mapped)
     } else {
-      sessionStore.setHasMore(false)
+      sessionStore.setSessions(mapped)
     }
+
+    const totalPages = typeof response.pages === 'number' ? response.pages : null
+    const totalItems = typeof response.total === 'number' ? response.total : null
+    const hasMore =
+      totalPages != null
+        ? page < totalPages
+        : totalItems != null
+        ? page * HISTORY_PAGE_SIZE < totalItems
+        : list.length >= HISTORY_PAGE_SIZE
+
+    historyHasMore.value = hasMore
+    sessionStore.setHasMore(hasMore)
+    historyPage.value = page
     historiesInitialized.value = true
   } catch (error) {
     console.error('[history] failed to load list', error)
   } finally {
-    sessionStore.setLoading(false)
+    if (isLoadMore) {
+      historyLoadingMore.value = false
+    } else {
+      sessionStore.setLoading(false)
+    }
   }
+}
+
+const loadMoreHistories = () => {
+  void loadHistoryList({ append: true })
 }
 
 const loadHistoryDetail = async (id: string) => {
@@ -699,13 +760,17 @@ watch(
     if (value) {
       autoLoginState.value = 'success'
       if (!historiesInitialized.value) {
-        void loadHistoryList()
+        void loadHistoryList({ reset: true })
       }
     } else {
       if (autoLoginState.value === 'success') {
         autoLoginState.value = 'idle'
       }
       historiesInitialized.value = false
+      historyPage.value = 0
+      historyHasMore.value = true
+      historyLoadingMore.value = false
+      sessionStore.setHasMore(true)
       sessionStore.setSessions([])
       chat.reset()
       applyHistoryAttachments([], { mergePersisted: false })
@@ -874,7 +939,7 @@ const handleRenameSession = async (targetSessionId: string) => {
       favorite: current?.favorite,
     }
     sessionStore.upsertSession(updated)
-    await loadHistoryList()
+    await loadHistoryList({ page: 1, reset: true })
     ElMessage.success('会话名称已更新')
   } catch (error) {
     const message = error instanceof Error ? error.message : '重命名失败，请稍后重试'
@@ -918,7 +983,7 @@ const handleDeleteSession = async (targetSessionId: string) => {
       applyHistoryAttachments([], { mergePersisted: false })
       router.push({ path: '/full', query: { tab: currentTab.value } })
     }
-    await loadHistoryList()
+    await loadHistoryList({ page: 1, reset: true })
     ElMessage.success('会话已删除')
   } catch (error) {
     const message = error instanceof Error ? error.message : '删除失败，请稍后重试'
@@ -1185,10 +1250,11 @@ const handleSearch = (keyword: string) => {
 
 <style scoped>
 .full-page {
-  min-height: 100vh;
+  height: 100vh;
   padding: 24px;
   background: var(--ai-app-bg);
   box-sizing: border-box;
+  overflow: hidden;
 }
 
 .full-layout {
@@ -1196,6 +1262,8 @@ const handleSearch = (keyword: string) => {
   grid-template-columns: 240px 1fr;
   gap: 24px;
   align-items: stretch;
+  height: 100%;
+  min-height: 0;
 }
 
 .full-auth-banner {
@@ -1233,7 +1301,8 @@ const handleSearch = (keyword: string) => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  min-height: calc(100vh - 48px);
+  height: 100%;
+  min-height: 0;
 }
 
 .full-sidebar__nav {
@@ -1250,6 +1319,19 @@ const handleSearch = (keyword: string) => {
   display: flex;
   flex-direction: column;
   gap: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.full-main__chat {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.full-main__input {
+  flex-shrink: 0;
 }
 
 .full-sidebar-drawer {
