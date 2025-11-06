@@ -210,6 +210,7 @@ const DEFAULT_SESSION_TITLE = '新建会话'
 const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000
 const TIMESTAMP_NAME_PATTERN =
   /^\d{4}(?:[-/年]\d{1,2}){2}(?:[ T日]\d{1,2}:\d{1,2}(?::\d{1,2})?)?$/
+const TIMESTAMP_ALLOWED_CHAR_PATTERN = /^[\d\s:._\-年月日/]+$/
 
 const nowIsoString = () => new Date().toISOString()
 
@@ -279,7 +280,8 @@ const looksLikeAutoTimestamp = (name: string, createdIso: string): boolean => {
   if (!trimmed) return true
   const isNumericOnly = /^\d+$/.test(trimmed)
   const matchesPattern = TIMESTAMP_NAME_PATTERN.test(trimmed)
-  if (!isNumericOnly && !matchesPattern) {
+  const matchesLoosePattern = TIMESTAMP_ALLOWED_CHAR_PATTERN.test(trimmed)
+  if (!isNumericOnly && !matchesPattern && !matchesLoosePattern) {
     return false
   }
   const parsedName = parsePotentialTimestamp(trimmed)
@@ -479,8 +481,12 @@ const createAndActivateHistory = async (): Promise<string | null> => {
       created_at: created.created_at,
       updated_at: created.updated_at,
     })
-    sessionStore.upsertSession(summary)
-    if (shouldUseDefaultTitle(created.name, summary.created)) {
+    const useDefaultTitle = shouldUseDefaultTitle(created.name, summary.created)
+    const normalizedSummary = useDefaultTitle
+      ? { ...summary, title: DEFAULT_SESSION_TITLE }
+      : summary
+    sessionStore.upsertSession(normalizedSummary)
+    if (useDefaultTitle) {
       const original = typeof created.name === 'string' ? created.name.trim() : ''
       if (original && original !== DEFAULT_SESSION_TITLE) {
         try {

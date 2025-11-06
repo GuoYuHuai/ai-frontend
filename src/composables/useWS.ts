@@ -22,6 +22,28 @@ export interface UseWSOptions {
 type SocketStatus = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
 
 const DEFAULT_RETRY_DELAYS = [1000, 2000, 4000]
+const PROTOCOL_TOKEN_PATTERN = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/
+
+const sanitizeProtocolToken = (value: string): string | null => {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (PROTOCOL_TOKEN_PATTERN.test(trimmed)) {
+    return trimmed
+  }
+  const normalized = trimmed.replace(/[^A-Za-z0-9!#$%&'*+\-.^_`|~]/g, '')
+  return normalized || null
+}
+
+const appendAuthorizationQuery = (url: string, token: string): string => {
+  try {
+    const target = new URL(url)
+    target.searchParams.set('authorization', `Bearer ${token}`)
+    return target.toString()
+  } catch (error) {
+    console.warn('[ws] failed to append authorization token to url', error)
+    return url
+  }
+}
 
 export const useWS = (
   url: MaybeRefOrGetter<string | null | undefined>,
@@ -116,10 +138,16 @@ export const useWS = (
       .map((proto) => (typeof proto === 'string' ? proto.trim() : ''))
       .filter((proto) => Boolean(proto))
     const token = options.bearerToken ? toValue(options.bearerToken) : undefined
+    let finalUrl = targetUrl
     if (token) {
-      const trimmedToken = token.trim()
-      if (trimmedToken) {
-        normalizedProtocols.push('Bearer', trimmedToken, `jwt.${trimmedToken}`)
+      const sanitizedToken = sanitizeProtocolToken(token)
+      if (sanitizedToken) {
+        normalizedProtocols.push(sanitizedToken)
+        const prefixed = sanitizeProtocolToken(`jwt.${sanitizedToken}`)
+        if (prefixed) {
+          normalizedProtocols.push(prefixed)
+        }
+        finalUrl = appendAuthorizationQuery(targetUrl, token)
       }
     }
 
@@ -127,7 +155,7 @@ export const useWS = (
       ? Array.from(new Set(normalizedProtocols))
       : undefined
 
-    const ws = new WebSocket(targetUrl, uniqueProtocols)
+    const ws = new WebSocket(finalUrl, uniqueProtocols)
     if (options.binaryType) {
       ws.binaryType = options.binaryType
     }
