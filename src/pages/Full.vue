@@ -286,20 +286,12 @@ const coerceIsoString = (value?: unknown): string => {
   return nowIsoString()
 }
 
-const isDefaultTitle = (value?: string | null): boolean => {
-  if (!value) return true
-  const trimmed = value.trim()
-  if (!trimmed) return true
-  return trimmed === DEFAULT_SESSION_TITLE
-}
-
 const buildAutoSessionTitle = (text: string): string => {
   const normalized = text.replace(/\s+/g, ' ').trim()
   if (!normalized) {
     return DEFAULT_SESSION_TITLE
   }
-  const preview = normalized.slice(0, 5)
-  return normalized.length > 5 ? `${preview}...` : preview
+  return normalized.slice(0, 5)
 }
 
 const parsePotentialTimestamp = (value: string): number | null => {
@@ -375,9 +367,6 @@ const determineTitleAfterMessage = async (
   current?: SessionItem | null,
 ): Promise<string> => {
   const existingTitle = current?.title ?? DEFAULT_SESSION_TITLE
-  if (!isDefaultTitle(existingTitle)) {
-    return existingTitle
-  }
   const candidate = buildAutoSessionTitle(message)
   if (!candidate || candidate === existingTitle) {
     return existingTitle
