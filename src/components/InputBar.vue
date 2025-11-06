@@ -26,6 +26,15 @@
         </el-button>
       </div>
       <div class="input-bar__right">
+        <label class="input-bar__thinking" :class="{ 'is-disabled': disabled }">
+          <el-switch
+            v-model="thinkingValue"
+            size="small"
+            :disabled="disabled"
+            @change="handleThinkingChange"
+          />
+          <span class="input-bar__thinking-label">思考过程</span>
+        </label>
         <span class="input-bar__counter">{{ charCount }} 字</span>
         <el-button text size="small" class="input-bar__action" @click="clear">
           <el-icon><Delete /></el-icon>
@@ -47,6 +56,7 @@ const props = defineProps<{
   disabled?: boolean
   placeholder?: string
   submitLabel?: string
+  thinkingEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -56,15 +66,26 @@ const emit = defineEmits<{
   (event: 'toggle-language'): void
   (event: 'start-voice'): void
   (event: 'clear'): void
+  (event: 'update:thinkingEnabled', value: boolean): void
 }>()
 
 const innerValue = ref(props.modelValue)
+const thinkingValue = ref(props.thinkingEnabled ?? true)
 
 watch(
   () => props.modelValue,
   (value) => {
     if (value !== innerValue.value) {
       innerValue.value = value
+    }
+  },
+)
+
+watch(
+  () => props.thinkingEnabled,
+  (value) => {
+    if (typeof value === 'boolean' && value !== thinkingValue.value) {
+      thinkingValue.value = value
     }
   },
 )
@@ -94,6 +115,11 @@ const clear = () => {
   innerValue.value = ''
   emit('update:modelValue', '')
   emit('clear')
+}
+
+const handleThinkingChange = (value: boolean) => {
+  thinkingValue.value = value
+  emit('update:thinkingEnabled', value)
 }
 </script>
 
@@ -136,6 +162,22 @@ const clear = () => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.input-bar__thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ai-text-tertiary);
+}
+
+.input-bar__thinking.is-disabled {
+  opacity: 0.7;
+}
+
+.input-bar__thinking-label {
+  line-height: 1;
 }
 
 .input-bar__action {
