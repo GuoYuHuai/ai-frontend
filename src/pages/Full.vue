@@ -207,32 +207,36 @@ const uploader = useUploader({
   validation: { maxSize: 50 * 1024 * 1024 },
 })
 const chatEnabled = CHAT_FEATURE_ENABLED
+const hasUserName = computed(() => {
+  const name = user.value?.name
+  return typeof name === 'string' && name.trim().length > 0
+})
 const autoLoginState = ref<'idle' | 'pending' | 'error' | 'success'>(
-  hasValidToken.value ? 'success' : 'idle',
+  hasValidToken.value && hasUserName.value ? 'success' : 'idle',
 )
 const autoLoginPending = computed(() => autoLoading.value || autoLoginState.value === 'pending')
 const autoLoginErrorMessage = computed(
   () => autoError.value || '请确认已在 OA 系统登录后刷新页面。',
 )
 const authStatus = computed<'idle' | 'pending' | 'error' | 'success'>(() => {
-  if (hasValidToken.value) return 'success'
+  if (hasValidToken.value && hasUserName.value) return 'success'
   if (autoLoginState.value === 'error') return 'error'
   if (autoLoginPending.value) return 'pending'
   return 'idle'
 })
 
 const attemptAutoLogin = async (options: { force?: boolean; silent?: boolean } = {}) => {
-  if (hasValidToken.value && !options.force) {
+  if (hasValidToken.value && hasUserName.value && !options.force) {
     autoLoginState.value = 'success'
     return true
   }
   if (autoLoginPending.value) {
-    return false
+    return hasUserName.value
   }
   autoLoginState.value = 'pending'
   try {
-    const profile = await autoLoginWithCookie({ force: options.force })
-    if (profile || hasValidToken.value) {
+    await autoLoginWithCookie({ force: options.force })
+    if (hasUserName.value) {
       autoLoginState.value = 'success'
       return true
     }
@@ -262,6 +266,8 @@ const fileDetailData = ref<FileDetailResponse | null>(null)
 const fileDetailName = ref('')
 
 const DEFAULT_SESSION_TITLE = '新建会话'
+const SESSION_TITLE_MAX_LENGTH = 8
+const SESSION_TITLE_ELLIPSIS = '...'
 const HISTORY_PAGE_SIZE = 20
 const nowIsoString = () => new Date().toISOString()
 
@@ -362,6 +368,16 @@ const isIgnorableFileDeleteMessage = (message: string): boolean => {
   return /任务不存在|not\s*found/i.test(message)
 }
 
+const truncateSessionTitle = (value: string): string => {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const characters = Array.from(trimmed)
+  if (characters.length <= SESSION_TITLE_MAX_LENGTH) {
+    return trimmed
+  }
+  return `${characters.slice(0, SESSION_TITLE_MAX_LENGTH).join('')}${SESSION_TITLE_ELLIPSIS}`
+}
+
 const determineTitleAfterMessage = async (
   historyId: string,
   message: string,
@@ -369,7 +385,8 @@ const determineTitleAfterMessage = async (
   current?: SessionItem | null,
 ): Promise<{ title: string; updated: boolean }> => {
   const existingTitle = current?.title ?? DEFAULT_SESSION_TITLE
-  const candidate = resolveLatestUserTitleCandidate(message, messages)
+  const candidateRaw = resolveLatestUserTitleCandidate(message, messages)
+  const candidate = candidateRaw ? truncateSessionTitle(candidateRaw) : ''
   if (!candidate || candidate === existingTitle) {
     return { title: existingTitle, updated: false }
   }
@@ -800,12 +817,14 @@ watch(
 watch(
   hasValidToken,
   (value) => {
-    if (value) {
+    if (value && hasUserName.value) {
       autoLoginState.value = 'success'
       if (!historiesInitialized.value) {
         void loadHistoryList({ reset: true })
       }
-    } else {
+      return
+    }
+    if (!value) {
       if (autoLoginState.value === 'success') {
         autoLoginState.value = 'idle'
       }
@@ -821,6 +840,27 @@ watch(
     }
   },
   { immediate: true },
+)
+
+watch(
+  hasUserName,
+  (value, previous) => {
+    if (value && hasValidToken.value) {
+      if (autoLoginState.value !== 'success') {
+        autoLoginState.value = 'success'
+      }
+      if (!historiesInitialized.value) {
+        void loadHistoryList({ reset: true })
+      }
+      return
+    }
+    if (!value && hasValidToken.value && previous) {
+      if (autoLoginState.value === 'success') {
+        autoLoginState.value = 'idle'
+      }
+      void attemptAutoLogin({ force: true, silent: true })
+    }
+  },
 )
 
 const sessions = computed(() => sessionStore.sessions)
