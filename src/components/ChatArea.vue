@@ -389,7 +389,9 @@ const segmentKey = (
   return `${type}:${normalizedContent}`
 }
 
-const normalizeSegmentContent = (value: string) => value.replace(/\s+/g, ' ').trim()
+const sanitizeSegmentContent = (value: string) => value.replace(/\r\n?/g, '\n')
+const normalizeSegmentKeyContent = (value: string) =>
+  sanitizeSegmentContent(value).replace(/\s+/g, ' ').trim()
 
 const filterSegmentsByType = (message: ChatMessage, type: MessageContentSegment['type']) => {
   const segments = message.segments ?? []
@@ -398,19 +400,20 @@ const filterSegmentsByType = (message: ChatMessage, type: MessageContentSegment[
   segments.forEach((segment) => {
     if (segment.type !== type) return
     if (typeof segment.content !== 'string') return
-    const content = normalizeSegmentContent(segment.content)
-    if (!content.length) return
-    const key = segmentKey(segment, type, content)
+    const sanitizedContent = sanitizeSegmentContent(segment.content)
+    const normalizedContent = normalizeSegmentKeyContent(segment.content)
+    if (!normalizedContent.length && !sanitizedContent.trim().length) return
+    const key = segmentKey(segment, type, normalizedContent)
     const existingIndex = indexByKey.get(key)
     if (existingIndex != null) {
       const existing = filtered[existingIndex]
       if (existing) {
-        existing.content = content
+        existing.content = sanitizedContent
         existing.info = { ...(existing.info ?? {}), ...(segment.info ?? {}) }
       }
       return
     }
-    const record: MessageContentSegment = { ...segment, content }
+    const record: MessageContentSegment = { ...segment, content: sanitizedContent }
     filtered.push(record)
     indexByKey.set(key, filtered.length - 1)
   })

@@ -13,11 +13,17 @@ const extractMessage = (error: unknown): string => {
   return '未知错误'
 }
 
+const PROFILE_ERROR_MESSAGE = '未获取到有效的用户信息'
+
 const applyRedeemResult = (store: ReturnType<typeof useUserStore>, result: RedeemOttResponse) => {
   store.setToken(result.access_token, result.expires_in)
-  if (result.user) {
-    store.setProfile(result.user)
-  }
+  const profile = result.user ? store.setProfile(result.user) : store.setProfile(null)
+  return profile
+}
+
+const hasUsableProfile = (profile: UserProfile | null | undefined): profile is UserProfile => {
+  if (!profile) return false
+  return typeof profile.name === 'string' && profile.name.trim().length > 0
 }
 
 export const useAuth = () => {
@@ -29,8 +35,11 @@ export const useAuth = () => {
 
   const redeemTicket = async (ott: string): Promise<UserProfile> => {
     const result = await redeemOtt({ ott })
-    applyRedeemResult(userStore, result)
-    return result.user
+    const profile = applyRedeemResult(userStore, result)
+    if (!hasUsableProfile(profile)) {
+      throw new Error(PROFILE_ERROR_MESSAGE)
+    }
+    return profile
   }
 
   const loginWithOtt = async (ott: string): Promise<UserProfile> => {
@@ -46,21 +55,43 @@ export const useAuth = () => {
     }
   }
 
-  const autoLoginWithCookie = async (options: { force?: boolean } = {}): Promise<UserProfile | null> => {
-    if (!options.force && userStore.hasValidToken && userStore.profile) {
-      return userStore.profile
+  const hasCachedUserName = () => {
+    const profile = userStore.profile
+    return hasUsableProfile(profile)
+  }
+
+  const autoLoginWithCookie = async (options: { force?: boolean } = {}): Promise<UserProfile> => {
+    if (!options.force && userStore.hasValidToken && hasCachedUserName()) {
+      return userStore.profile as UserProfile
     }
     if (autoLoading.value) {
-      return userStore.profile
+      if (userStore.profile && hasCachedUserName()) {
+        return userStore.profile
+      }
+      throw new Error('正在登录，请稍候')
     }
     autoLoading.value = true
     autoError.value = null
     try {
-      const issued = await issueOtt()
-      if (!issued?.ott) {
-        throw new Error('未获取到 OTT，无法完成登录')
+      let attempts = 0
+      let lastError: unknown = null
+      while (attempts < 2) {
+        attempts += 1
+        const issued = await issueOtt()
+        if (!issued?.ott) {
+          throw new Error('未获取到 OTT，无法完成登录')
+        }
+        try {
+          const profile = await redeemTicket(issued.ott)
+          return profile
+        } catch (redeemError) {
+          lastError = redeemError
+          if (attempts >= 2) {
+            throw redeemError
+          }
+        }
       }
-      return await redeemTicket(issued.ott)
+      throw lastError instanceof Error ? lastError : new Error(PROFILE_ERROR_MESSAGE)
     } catch (err) {
       autoError.value = extractMessage(err)
       throw err

@@ -5,6 +5,7 @@ import { setHttpAuthToken } from '@/utils/http'
 
 const TOKEN_STORAGE_KEY = 'ai.auth.token'
 const TOKEN_EXPIRES_STORAGE_KEY = 'ai.auth.token.exp'
+const PROFILE_STORAGE_KEY = 'ai.auth.user.profile'
 
 const readStoredToken = () => {
   if (typeof window === 'undefined') {
@@ -21,11 +22,59 @@ const readStoredToken = () => {
   return { token, expiresAt: Number.isFinite(expiresAt) ? (expiresAt as number) : null }
 }
 
+const sanitizeUserProfile = (profile: UserProfile | null | undefined): UserProfile | null => {
+  if (!profile) return null
+  const name = typeof profile.name === 'string' ? profile.name.trim() : ''
+  if (!name) return null
+  const id = typeof profile.id === 'string' ? profile.id.trim() : ''
+  const normalized: UserProfile = {
+    ...profile,
+    id: id || name,
+    name,
+  }
+  return normalized
+}
+
+const readStoredProfile = (): UserProfile | null => {
+  if (typeof window === 'undefined') {
+    return null
+  }
+  try {
+    const raw = window.localStorage.getItem(PROFILE_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as UserProfile | null
+    const sanitized = sanitizeUserProfile(parsed ?? null)
+    if (!sanitized) {
+      window.localStorage.removeItem(PROFILE_STORAGE_KEY)
+      return null
+    }
+    return sanitized
+  } catch (error) {
+    console.warn('[auth] failed to read stored user profile', error)
+    window.localStorage.removeItem(PROFILE_STORAGE_KEY)
+    return null
+  }
+}
+
+const persistProfile = (profile: UserProfile | null) => {
+  if (typeof window === 'undefined') return
+  if (!profile) {
+    window.localStorage.removeItem(PROFILE_STORAGE_KEY)
+    return
+  }
+  try {
+    window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile))
+  } catch (error) {
+    console.warn('[auth] failed to persist user profile', error)
+  }
+}
+
 export const useUserStore = defineStore('user', {
   state: () => {
     const { token, expiresAt } = readStoredToken()
+    const profile = readStoredProfile()
     return {
-      profile: null as UserProfile | null,
+      profile: profile as UserProfile | null,
       token,
       tokenExpiresAt: expiresAt as number | null,
       hydrated: false,
@@ -48,12 +97,17 @@ export const useUserStore = defineStore('user', {
         const { token, expiresAt } = readStoredToken()
         this.token = token
         this.tokenExpiresAt = expiresAt
+        const profile = readStoredProfile()
+        this.profile = profile
         setHttpAuthToken(this.token)
       }
       this.hydrated = true
     },
     setProfile(profile: UserProfile | null) {
-      this.profile = profile
+      const sanitized = sanitizeUserProfile(profile)
+      this.profile = sanitized
+      persistProfile(sanitized)
+      return sanitized
     },
     setToken(token: string | null, expiresIn?: number) {
       this.token = token
@@ -81,6 +135,7 @@ export const useUserStore = defineStore('user', {
     reset() {
       this.profile = null
       this.setToken(null)
+      persistProfile(null)
     },
   },
 })

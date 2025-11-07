@@ -124,15 +124,19 @@ onMounted(() => {
   }
 })
 
+const hasUserName = computed(() => {
+  const name = user.value?.name
+  return typeof name === 'string' && name.trim().length > 0
+})
 const autoLoginState = ref<'idle' | 'pending' | 'error' | 'success'>(
-  hasValidToken.value ? 'success' : 'idle',
+  hasValidToken.value && hasUserName.value ? 'success' : 'idle',
 )
 const autoLoginPending = computed(() => autoLoading.value || autoLoginState.value === 'pending')
 const autoLoginErrorMessage = computed(
   () => autoError.value || '请确认已在 OA 系统登录后刷新页面。',
 )
 const authStatus = computed<'idle' | 'pending' | 'error' | 'success'>(() => {
-  if (hasValidToken.value) return 'success'
+  if (hasValidToken.value && hasUserName.value) return 'success'
   if (autoLoginState.value === 'error') return 'error'
   if (autoLoginPending.value) return 'pending'
   return 'idle'
@@ -157,20 +161,26 @@ const hasPendingUploads = computed(() => pendingUploadTasks.value.length > 0)
 const hasFailedUploads = computed(() => uploadTasks.value.some((task) => task.status === 'error'))
 
 const currentSessionId = computed(() => chat.historyId.value)
-const userDisplayName = computed(() => user.value?.name || user.value?.id || '同事')
+const userDisplayName = computed(() => {
+  const name = typeof user.value?.name === 'string' ? user.value.name.trim() : ''
+  if (name) return name
+  const id = typeof user.value?.id === 'string' ? user.value.id.trim() : ''
+  if (id) return id
+  return '同事'
+})
 
 const attemptAutoLogin = async (options: { force?: boolean; silent?: boolean } = {}) => {
-  if (hasValidToken.value && !options.force) {
+  if (hasValidToken.value && hasUserName.value && !options.force) {
     autoLoginState.value = 'success'
     return true
   }
   if (autoLoginPending.value) {
-    return false
+    return hasUserName.value
   }
   autoLoginState.value = 'pending'
   try {
-    const profile = await autoLoginWithCookie({ force: options.force })
-    if (profile || hasValidToken.value) {
+    await autoLoginWithCookie({ force: options.force })
+    if (hasUserName.value) {
       autoLoginState.value = 'success'
       return true
     }
@@ -346,10 +356,12 @@ const noop = () => {}
 watch(
   hasValidToken,
   (value) => {
-    if (value) {
+    if (value && hasUserName.value) {
       autoLoginState.value = 'success'
       void ensureHistory()
-    } else {
+      return
+    }
+    if (!value) {
       if (autoLoginState.value === 'success') {
         autoLoginState.value = 'idle'
       }
@@ -361,6 +373,25 @@ watch(
     }
   },
   { immediate: true },
+)
+
+watch(
+  hasUserName,
+  (value, previous) => {
+    if (value && hasValidToken.value) {
+      if (autoLoginState.value !== 'success') {
+        autoLoginState.value = 'success'
+      }
+      void ensureHistory()
+      return
+    }
+    if (!value && hasValidToken.value && previous) {
+      if (autoLoginState.value === 'success') {
+        autoLoginState.value = 'idle'
+      }
+      void attemptAutoLogin({ force: true, silent: true })
+    }
+  },
 )
 
 onMounted(() => {
