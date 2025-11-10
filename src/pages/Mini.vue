@@ -7,10 +7,8 @@
         <p v-if="hasValidToken" class="mini-user">当前登录：{{ userDisplayName }}</p>
       </div>
       <el-button
-          v-if="!isEmbedded"
           type="primary"
           size="small"
-          :disabled="!currentSessionId"
           @click="openFull"
       >
         打开完整界面
@@ -161,6 +159,29 @@ const hasPendingUploads = computed(() => pendingUploadTasks.value.length > 0)
 const hasFailedUploads = computed(() => uploadTasks.value.some((task) => task.status === 'error'))
 
 const currentSessionId = computed(() => chat.historyId.value)
+const hasConversationContent = computed(() =>
+  chat.messages.value.some((message) => {
+    if (!message) return false
+    if (message.role !== 'user' && message.role !== 'assistant') {
+      return false
+    }
+    if (typeof message.content === 'string' && message.content.trim().length > 0) {
+      return true
+    }
+    if (
+      Array.isArray(message.segments) &&
+      message.segments.some(
+        (segment) => typeof segment?.content === 'string' && segment.content.trim().length > 0,
+      )
+    ) {
+      return true
+    }
+    if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+      return true
+    }
+    return false
+  }),
+)
 const userDisplayName = computed(() => {
   const name = typeof user.value?.name === 'string' ? user.value.name.trim() : ''
   if (name) return name
@@ -232,7 +253,6 @@ const handleNewSession = async () => {
   historyFiles.value = []
   chat.reset()
   draft.value = ''
-  void ensureHistory()
 }
 
 const handleSubmit = async (value: string) => {
@@ -335,20 +355,24 @@ const submitLabel = computed(() => {
   return '发送'
 })
 
+const buildFullRoute = () => {
+  const query: Record<string, string> = { tab: 'qa' }
+  if (hasConversationContent.value && currentSessionId.value) {
+    query.session = currentSessionId.value
+  }
+  return { path: '/ai/full', query }
+}
+
 const openFull = () => {
-  const href = currentSessionId.value
-      ? `/ai/full?tab=qa&session=${encodeURIComponent(currentSessionId.value)}`
-      : `/ai/full?tab=qa`
-
+  const route = buildFullRoute()
   if (isEmbedded) {
-    // 方式1：postMessage 给父页（推荐，父页可控）
-    window.parent?.postMessage({ type: 'ai-mini:navigate', href }, '*')
-
-    // 方式2：直接顶层跳转（同源可行）
-    // window.top.location.href = href
+    const href = router.resolve(route).href
+    const opened = window.open(href, '_blank', 'noopener')
+    if (!opened) {
+      window.parent?.postMessage({ type: 'ai-mini:navigate', href }, '*')
+    }
   } else {
-    // 非内嵌场景，走你原来的路由
-    router.push(href)
+    void router.push(route)
   }
 }
 const noop = () => {}
@@ -358,7 +382,6 @@ watch(
   (value) => {
     if (value && hasUserName.value) {
       autoLoginState.value = 'success'
-      void ensureHistory()
       return
     }
     if (!value) {
@@ -382,7 +405,6 @@ watch(
       if (autoLoginState.value !== 'success') {
         autoLoginState.value = 'success'
       }
-      void ensureHistory()
       return
     }
     if (!value && hasValidToken.value && previous) {
