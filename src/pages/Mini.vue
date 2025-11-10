@@ -80,14 +80,111 @@ import { useRouter } from 'vue-router'
 const params = new URLSearchParams(window.location.search)
 const isEmbedded = params.get('embed') === '1'
 
+const DEFAULT_SESSION_TITLE = '新建会话'
+const SESSION_TITLE_MAX_LENGTH = 8
+const SESSION_TITLE_ELLIPSIS = '...'
+
+const normalizeMessageText = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+const extractUserMessageText = (message: ChatMessage | null | undefined): string => {
+  if (!message) return ''
+  const segments = Array.isArray(message.segments) ? message.segments : []
+  const collected: string[] = []
+  segments.forEach((segment) => {
+    if (segment.type !== 'text' || typeof segment.content !== 'string') return
+    const normalized = normalizeMessageText(segment.content)
+    if (normalized) {
+      collected.push(normalized)
+    }
+  })
+  if (collected.length) {
+    return normalizeMessageText(collected.join(' '))
+  }
+  if (typeof message.content === 'string') {
+    return normalizeMessageText(message.content)
+  }
+  return ''
+}
+
+const resolveLatestUserTitleCandidate = (
+  message: string,
+  historyMessages: ChatMessage[],
+): string | null => {
+  const normalizedCurrent = normalizeMessageText(message)
+  if (normalizedCurrent) {
+    return normalizedCurrent
+  }
+  const reversed = [...historyMessages].reverse()
+  for (const entry of reversed) {
+    if (entry.role !== 'user') continue
+    const text = extractUserMessageText(entry)
+    if (text) {
+      return text
+    }
+  }
+  return null
+}
+
+const truncateSessionTitle = (value: string): string => {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const characters = Array.from(trimmed)
+  if (characters.length <= SESSION_TITLE_MAX_LENGTH) {
+    return trimmed
+  }
+  return `${characters.slice(0, SESSION_TITLE_MAX_LENGTH).join('')}${SESSION_TITLE_ELLIPSIS}`
+}
+
+const sessionTitleCache = new Map<string, string>()
+const currentSessionTitle = ref(DEFAULT_SESSION_TITLE)
+
+const normalizeInitialSessionTitle = (value: string | null | undefined): string => {
+  if (typeof value !== 'string') return DEFAULT_SESSION_TITLE
+  const trimmed = value.trim()
+  if (!trimmed) return DEFAULT_SESSION_TITLE
+  return truncateSessionTitle(trimmed)
+}
+
+const resetSessionTitleState = () => {
+  currentSessionTitle.value = DEFAULT_SESSION_TITLE
+}
+
+const clearSessionTitleCache = () => {
+  sessionTitleCache.clear()
+  resetSessionTitleState()
+}
+
+const rememberSessionTitle = (historyId: string, title: string) => {
+  sessionTitleCache.set(historyId, title)
+  if (chat.historyId.value === historyId) {
+    currentSessionTitle.value = title
+  }
+}
+
+const updateSessionTitleAfterMessage = async (historyId: string, message: string) => {
+  const candidateRaw = resolveLatestUserTitleCandidate(message, chat.messages.value)
+  const candidate = candidateRaw ? truncateSessionTitle(candidateRaw) : ''
+  if (!candidate) return
+  const existing =
+    sessionTitleCache.get(historyId) ??
+    (chat.historyId.value === historyId ? currentSessionTitle.value : DEFAULT_SESSION_TITLE)
+  if (candidate === existing) return
+  try {
+    await editHistory({ id: historyId, name: candidate })
+    rememberSessionTitle(historyId, candidate)
+  } catch (error) {
+    console.error('[mini] failed to update session title', error)
+  }
+}
+
 import ChatArea from '@/components/ChatArea.vue'
 import InputBar from '@/components/InputBar.vue'
 import { CHAT_FEATURE_ENABLED } from '@/config'
-import { createHistory } from '@/apis/history'
+import { createHistory, editHistory } from '@/apis/history'
 import { useAuth } from '@/composables/useAuth'
 import { useChatSession } from '@/composables/useChatSession'
 import { useUploader } from '@/composables/useUploader'
-import type { Attachment } from '@/types'
+import type { Attachment, ChatMessage } from '@/types'
 
 const router = useRouter()
 const chat = useChatSession()
@@ -159,6 +256,18 @@ const hasPendingUploads = computed(() => pendingUploadTasks.value.length > 0)
 const hasFailedUploads = computed(() => uploadTasks.value.some((task) => task.status === 'error'))
 
 const currentSessionId = computed(() => chat.historyId.value)
+watch(
+  currentSessionId,
+  (id) => {
+    if (!id) {
+      resetSessionTitleState()
+      return
+    }
+    const cached = sessionTitleCache.get(id)
+    currentSessionTitle.value = cached ?? DEFAULT_SESSION_TITLE
+  },
+  { immediate: true },
+)
 const hasConversationContent = computed(() =>
   chat.messages.value.some((message) => {
     if (!message) return false
@@ -226,7 +335,11 @@ const handleRetryLogin = (force = false) => {
 
 const ensureHistory = async (): Promise<string | null> => {
   if (chat.historyId.value) {
-    return chat.historyId.value
+    const existingId = chat.historyId.value
+    if (existingId && !sessionTitleCache.has(existingId)) {
+      rememberSessionTitle(existingId, DEFAULT_SESSION_TITLE)
+    }
+    return existingId
   }
   if (!hasValidToken.value) {
     const success = await attemptAutoLogin({ silent: false })
@@ -240,6 +353,8 @@ const ensureHistory = async (): Promise<string | null> => {
       throw new Error('未获取到会话 ID')
     }
     chat.setHistoryId(created.id, { reset: true })
+    const normalizedTitle = normalizeInitialSessionTitle(created.name)
+    rememberSessionTitle(created.id, normalizedTitle)
     return created.id
   } catch (error) {
     console.error('[mini] failed to create history', error)
@@ -252,6 +367,7 @@ const handleNewSession = async () => {
   uploader.clear()
   historyFiles.value = []
   chat.reset()
+  clearSessionTitleCache()
   draft.value = ''
 }
 
@@ -284,6 +400,7 @@ const handleSubmit = async (value: string) => {
       attachments: attachmentsForSend.value,
       historyId,
     })
+    await updateSessionTitleAfterMessage(historyId, text)
     uploader.clear()
     draft.value = ''
   } catch (error) {
@@ -392,6 +509,7 @@ watch(
       uploader.clear()
       draft.value = ''
       historyFiles.value = []
+      clearSessionTitleCache()
       void attemptAutoLogin({ silent: true })
     }
   },
