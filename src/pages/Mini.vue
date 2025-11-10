@@ -7,10 +7,8 @@
         <p v-if="hasValidToken" class="mini-user">当前登录：{{ userDisplayName }}</p>
       </div>
       <el-button
-          v-if="!isEmbedded"
           type="primary"
           size="small"
-          :disabled="!currentSessionId"
           @click="openFull"
       >
         打开完整界面
@@ -62,14 +60,19 @@
     />
     <InputBar
       v-model="draft"
+      v-model:thinking-enabled="thinkingEnabled"
       :disabled="inputDisabled"
       :placeholder="inputPlaceholder"
       :submit-label="submitLabel"
+      :streaming="chat.streaming.value"
+      :stopping="chat.isCancelling.value"
+      :can-stop="chat.canStop.value"
       @submit="handleSubmit"
       @pick-attachment="handlePickAttachment"
       @toggle-language="notifyUpcoming"
       @start-voice="notifyUpcoming"
       @clear="handleClear"
+      @stop="handleStop"
     />
     <input ref="fileInputRef" class="mini-file-input" type="file" multiple @change="handleFileChange" />
   </div>
@@ -82,14 +85,112 @@ import { useRouter } from 'vue-router'
 const params = new URLSearchParams(window.location.search)
 const isEmbedded = params.get('embed') === '1'
 
+const DEFAULT_SESSION_TITLE = '新建会话'
+const SESSION_TITLE_MAX_LENGTH = 8
+const SESSION_TITLE_ELLIPSIS = '...'
+const THINKING_STORAGE_KEY = 'ai.chat.enableThinking'
+
+const normalizeMessageText = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+const extractUserMessageText = (message: ChatMessage | null | undefined): string => {
+  if (!message) return ''
+  const segments = Array.isArray(message.segments) ? message.segments : []
+  const collected: string[] = []
+  segments.forEach((segment) => {
+    if (segment.type !== 'text' || typeof segment.content !== 'string') return
+    const normalized = normalizeMessageText(segment.content)
+    if (normalized) {
+      collected.push(normalized)
+    }
+  })
+  if (collected.length) {
+    return normalizeMessageText(collected.join(' '))
+  }
+  if (typeof message.content === 'string') {
+    return normalizeMessageText(message.content)
+  }
+  return ''
+}
+
+const resolveLatestUserTitleCandidate = (
+  message: string,
+  historyMessages: ChatMessage[],
+): string | null => {
+  const normalizedCurrent = normalizeMessageText(message)
+  if (normalizedCurrent) {
+    return normalizedCurrent
+  }
+  const reversed = [...historyMessages].reverse()
+  for (const entry of reversed) {
+    if (entry.role !== 'user') continue
+    const text = extractUserMessageText(entry)
+    if (text) {
+      return text
+    }
+  }
+  return null
+}
+
+const truncateSessionTitle = (value: string): string => {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const characters = Array.from(trimmed)
+  if (characters.length <= SESSION_TITLE_MAX_LENGTH) {
+    return trimmed
+  }
+  return `${characters.slice(0, SESSION_TITLE_MAX_LENGTH).join('')}${SESSION_TITLE_ELLIPSIS}`
+}
+
+const sessionTitleCache = new Map<string, string>()
+const currentSessionTitle = ref(DEFAULT_SESSION_TITLE)
+
+const normalizeInitialSessionTitle = (value: string | null | undefined): string => {
+  if (typeof value !== 'string') return DEFAULT_SESSION_TITLE
+  const trimmed = value.trim()
+  if (!trimmed) return DEFAULT_SESSION_TITLE
+  return truncateSessionTitle(trimmed)
+}
+
+const resetSessionTitleState = () => {
+  currentSessionTitle.value = DEFAULT_SESSION_TITLE
+}
+
+const clearSessionTitleCache = () => {
+  sessionTitleCache.clear()
+  resetSessionTitleState()
+}
+
+const rememberSessionTitle = (historyId: string, title: string) => {
+  sessionTitleCache.set(historyId, title)
+  if (chat.historyId.value === historyId) {
+    currentSessionTitle.value = title
+  }
+}
+
+const updateSessionTitleAfterMessage = async (historyId: string, message: string) => {
+  const candidateRaw = resolveLatestUserTitleCandidate(message, chat.messages.value)
+  const candidate = candidateRaw ? truncateSessionTitle(candidateRaw) : ''
+  if (!candidate) return
+  const existing =
+    sessionTitleCache.get(historyId) ??
+    (chat.historyId.value === historyId ? currentSessionTitle.value : DEFAULT_SESSION_TITLE)
+  if (candidate === existing) return
+  try {
+    await editHistory({ id: historyId, name: candidate })
+    rememberSessionTitle(historyId, candidate)
+  } catch (error) {
+    console.error('[mini] failed to update session title', error)
+  }
+}
+
 import ChatArea from '@/components/ChatArea.vue'
 import InputBar from '@/components/InputBar.vue'
 import { CHAT_FEATURE_ENABLED } from '@/config'
-import { createHistory } from '@/apis/history'
+import { createHistory, editHistory } from '@/apis/history'
 import { useAuth } from '@/composables/useAuth'
 import { useChatSession } from '@/composables/useChatSession'
 import { useUploader } from '@/composables/useUploader'
-import type { Attachment } from '@/types'
+import type { Attachment, ChatMessage } from '@/types'
 
 const router = useRouter()
 const chat = useChatSession()
@@ -144,6 +245,29 @@ const authStatus = computed<'idle' | 'pending' | 'error' | 'success'>(() => {
 
 const chatEnabled = CHAT_FEATURE_ENABLED
 const draft = ref('')
+const thinkingEnabled = ref(true)
+
+if (typeof window !== 'undefined') {
+  const storedThinking = window.localStorage.getItem(THINKING_STORAGE_KEY)
+  if (storedThinking === '0') {
+    thinkingEnabled.value = false
+  } else if (storedThinking === '1') {
+    thinkingEnabled.value = true
+  }
+}
+
+watch(
+  thinkingEnabled,
+  (value) => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(THINKING_STORAGE_KEY, value ? '1' : '0')
+    } catch (error) {
+      console.warn('[mini] failed to persist thinking preference', error)
+    }
+  },
+  { immediate: false },
+)
 const historyFiles = ref<Attachment[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
@@ -161,6 +285,41 @@ const hasPendingUploads = computed(() => pendingUploadTasks.value.length > 0)
 const hasFailedUploads = computed(() => uploadTasks.value.some((task) => task.status === 'error'))
 
 const currentSessionId = computed(() => chat.historyId.value)
+watch(
+  currentSessionId,
+  (id) => {
+    if (!id) {
+      resetSessionTitleState()
+      return
+    }
+    const cached = sessionTitleCache.get(id)
+    currentSessionTitle.value = cached ?? DEFAULT_SESSION_TITLE
+  },
+  { immediate: true },
+)
+const hasConversationContent = computed(() =>
+  chat.messages.value.some((message) => {
+    if (!message) return false
+    if (message.role !== 'user' && message.role !== 'assistant') {
+      return false
+    }
+    if (typeof message.content === 'string' && message.content.trim().length > 0) {
+      return true
+    }
+    if (
+      Array.isArray(message.segments) &&
+      message.segments.some(
+        (segment) => typeof segment?.content === 'string' && segment.content.trim().length > 0,
+      )
+    ) {
+      return true
+    }
+    if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+      return true
+    }
+    return false
+  }),
+)
 const userDisplayName = computed(() => {
   const name = typeof user.value?.name === 'string' ? user.value.name.trim() : ''
   if (name) return name
@@ -205,7 +364,11 @@ const handleRetryLogin = (force = false) => {
 
 const ensureHistory = async (): Promise<string | null> => {
   if (chat.historyId.value) {
-    return chat.historyId.value
+    const existingId = chat.historyId.value
+    if (existingId && !sessionTitleCache.has(existingId)) {
+      rememberSessionTitle(existingId, DEFAULT_SESSION_TITLE)
+    }
+    return existingId
   }
   if (!hasValidToken.value) {
     const success = await attemptAutoLogin({ silent: false })
@@ -219,6 +382,8 @@ const ensureHistory = async (): Promise<string | null> => {
       throw new Error('未获取到会话 ID')
     }
     chat.setHistoryId(created.id, { reset: true })
+    const normalizedTitle = normalizeInitialSessionTitle(created.name)
+    rememberSessionTitle(created.id, normalizedTitle)
     return created.id
   } catch (error) {
     console.error('[mini] failed to create history', error)
@@ -231,8 +396,8 @@ const handleNewSession = async () => {
   uploader.clear()
   historyFiles.value = []
   chat.reset()
+  clearSessionTitleCache()
   draft.value = ''
-  void ensureHistory()
 }
 
 const handleSubmit = async (value: string) => {
@@ -263,7 +428,9 @@ const handleSubmit = async (value: string) => {
       content: text,
       attachments: attachmentsForSend.value,
       historyId,
+      enableThinking: thinkingEnabled.value,
     })
+    await updateSessionTitleAfterMessage(historyId, text)
     uploader.clear()
     draft.value = ''
   } catch (error) {
@@ -278,6 +445,10 @@ const handleExample = (question: string) => {
 
 const handleClear = () => {
   draft.value = ''
+}
+
+const handleStop = () => {
+  chat.stopActiveChat()
 }
 
 const notifyUpcoming = () => {
@@ -335,20 +506,24 @@ const submitLabel = computed(() => {
   return '发送'
 })
 
+const buildFullRoute = () => {
+  const query: Record<string, string> = { tab: 'qa' }
+  if (hasConversationContent.value && currentSessionId.value) {
+    query.session = currentSessionId.value
+  }
+  return { path: '/ai/full', query }
+}
+
 const openFull = () => {
-  const href = currentSessionId.value
-      ? `/ai/full?tab=qa&session=${encodeURIComponent(currentSessionId.value)}`
-      : `/ai/full?tab=qa`
-
+  const route = buildFullRoute()
   if (isEmbedded) {
-    // 方式1：postMessage 给父页（推荐，父页可控）
-    window.parent?.postMessage({ type: 'ai-mini:navigate', href }, '*')
-
-    // 方式2：直接顶层跳转（同源可行）
-    // window.top.location.href = href
+    const href = router.resolve(route).href
+    const opened = window.open(href, '_blank', 'noopener')
+    if (!opened) {
+      window.parent?.postMessage({ type: 'ai-mini:navigate', href }, '*')
+    }
   } else {
-    // 非内嵌场景，走你原来的路由
-    router.push(href)
+    void router.push(route)
   }
 }
 const noop = () => {}
@@ -358,7 +533,6 @@ watch(
   (value) => {
     if (value && hasUserName.value) {
       autoLoginState.value = 'success'
-      void ensureHistory()
       return
     }
     if (!value) {
@@ -369,6 +543,7 @@ watch(
       uploader.clear()
       draft.value = ''
       historyFiles.value = []
+      clearSessionTitleCache()
       void attemptAutoLogin({ silent: true })
     }
   },
@@ -382,7 +557,6 @@ watch(
       if (autoLoginState.value !== 'success') {
         autoLoginState.value = 'success'
       }
-      void ensureHistory()
       return
     }
     if (!value && hasValidToken.value && previous) {
