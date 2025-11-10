@@ -60,14 +60,19 @@
     />
     <InputBar
       v-model="draft"
+      v-model:thinking-enabled="thinkingEnabled"
       :disabled="inputDisabled"
       :placeholder="inputPlaceholder"
       :submit-label="submitLabel"
+      :streaming="chat.streaming.value"
+      :stopping="chat.isCancelling.value"
+      :can-stop="chat.canStop.value"
       @submit="handleSubmit"
       @pick-attachment="handlePickAttachment"
       @toggle-language="notifyUpcoming"
       @start-voice="notifyUpcoming"
       @clear="handleClear"
+      @stop="handleStop"
     />
     <input ref="fileInputRef" class="mini-file-input" type="file" multiple @change="handleFileChange" />
   </div>
@@ -83,6 +88,7 @@ const isEmbedded = params.get('embed') === '1'
 const DEFAULT_SESSION_TITLE = '新建会话'
 const SESSION_TITLE_MAX_LENGTH = 8
 const SESSION_TITLE_ELLIPSIS = '...'
+const THINKING_STORAGE_KEY = 'ai.chat.enableThinking'
 
 const normalizeMessageText = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
@@ -239,6 +245,29 @@ const authStatus = computed<'idle' | 'pending' | 'error' | 'success'>(() => {
 
 const chatEnabled = CHAT_FEATURE_ENABLED
 const draft = ref('')
+const thinkingEnabled = ref(true)
+
+if (typeof window !== 'undefined') {
+  const storedThinking = window.localStorage.getItem(THINKING_STORAGE_KEY)
+  if (storedThinking === '0') {
+    thinkingEnabled.value = false
+  } else if (storedThinking === '1') {
+    thinkingEnabled.value = true
+  }
+}
+
+watch(
+  thinkingEnabled,
+  (value) => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(THINKING_STORAGE_KEY, value ? '1' : '0')
+    } catch (error) {
+      console.warn('[mini] failed to persist thinking preference', error)
+    }
+  },
+  { immediate: false },
+)
 const historyFiles = ref<Attachment[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
@@ -399,6 +428,7 @@ const handleSubmit = async (value: string) => {
       content: text,
       attachments: attachmentsForSend.value,
       historyId,
+      enableThinking: thinkingEnabled.value,
     })
     await updateSessionTitleAfterMessage(historyId, text)
     uploader.clear()
@@ -415,6 +445,10 @@ const handleExample = (question: string) => {
 
 const handleClear = () => {
   draft.value = ''
+}
+
+const handleStop = () => {
+  chat.stopActiveChat()
 }
 
 const notifyUpcoming = () => {
