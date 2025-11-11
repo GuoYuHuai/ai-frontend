@@ -1,27 +1,23 @@
 <template>
-  <div class="mini-page">
+  <div class="mini-page" :class="{ 'is-embed': isEmbedded }">
     <header class="mini-header">
       <div class="mini-header__info">
         <h1 class="mini-title">智慧办公助手</h1>
-        <p class="mini-subtitle">为 OA 场景定制的快捷对话窗口</p>
-        <p v-if="hasValidToken" class="mini-user">当前登录：{{ userDisplayName }}</p>
+        <!-- OA 内嵌时不显示副标题与登录 -->
+        <p v-if="!isEmbedded" class="mini-subtitle">为 OA 场景定制的快捷对话窗口</p>
+        <p v-if="!isEmbedded && hasValidToken" class="mini-user">当前登录：{{ userDisplayName }}</p>
       </div>
-      <el-button
-          type="primary"
-          size="small"
-          @click="openFull"
-      >
-        打开完整界面
+      <el-button class="open-full" type="primary" size="small" plain @click="openFull">
+        打开完整界面 <span aria-hidden="true" style="margin-left:6px">↗</span>
       </el-button>
-
     </header>
-    <section class="mini-status">
+
+    <!-- 状态条：仅在非 success 时显示 -->
+    <section v-if="authStatus !== 'success'" class="mini-status">
       <el-alert
-        v-if="authStatus === 'error'"
-        type="error"
-        :closable="false"
-        show-icon
-        title="登录失败，暂无法连接智能助手"
+          v-if="authStatus === 'error'"
+          type="error" :closable="false" show-icon
+          title="登录失败，暂无法连接智能助手"
       >
         <template #default>
           <div class="mini-status__content">
@@ -33,50 +29,57 @@
         </template>
       </el-alert>
       <el-alert
-        v-else-if="authStatus === 'pending'"
-        type="info"
-        :closable="false"
-        show-icon
-        title="正在同步 OA 登录状态..."
+          v-else-if="authStatus === 'pending'"
+          type="info" :closable="false" show-icon
+          title="正在同步 OA 登录状态..."
       />
     </section>
-    <ChatArea
-      :tab="'qa'"
-      :session-id="currentSessionId"
-      :is-mobile="true"
-      :messages="chat.messages"
-      :upload-tasks="uploadTasks"
-      :attachments="completedAttachments"
-      :history-files="historyFiles"
-      :is-streaming="chat.streaming"
-      :is-sending="chat.sending"
-      :chat-enabled="chatEnabled"
-      @start-new="handleNewSession"
-      @use-example="handleExample"
-      @toggle-sidebar="noop"
-      @remove-attachment="handleRemoveAttachment"
-      @view-attachment="showAttachmentDetail"
-      @delete-attachment="confirmDeleteHistoryAttachment"
-    />
-    <InputBar
-      v-model="draft"
-      v-model:thinking-enabled="thinkingEnabled"
-      :disabled="inputDisabled"
-      :placeholder="inputPlaceholder"
-      :submit-label="submitLabel"
-      :streaming="chat.streaming.value"
-      :stopping="chat.isCancelling.value"
-      :can-stop="chat.canStop.value"
-      @submit="handleSubmit"
-      @pick-attachment="handlePickAttachment"
-      @toggle-language="notifyUpcoming"
-      @start-voice="notifyUpcoming"
-      @clear="handleClear"
-      @stop="handleStop"
-    />
+
+    <!-- 主体：上滚动聊天区，下固定输入 -->
+    <div class="mini-body">
+      <div class="mini-scroll" role="region" aria-label="聊天记录（滚动）">
+        <ChatArea
+            :tab="'qa'"
+            :session-id="currentSessionId"
+            :is-mobile="true"
+            :messages="chat.messages"
+            :upload-tasks="uploadTasks"
+            :attachments="completedAttachments"
+            :history-files="historyFiles"
+            :is-streaming="chat.streaming"
+            :is-sending="chat.sending"
+            :chat-enabled="chatEnabled"
+            @start-new="handleNewSession"
+            @use-example="handleExample"
+            @toggle-sidebar="noop"
+            @remove-attachment="handleRemoveAttachment"
+            @view-attachment="showAttachmentDetail"
+            @delete-attachment="confirmDeleteHistoryAttachment"
+        />
+      </div>
+
+      <InputBar
+          v-model="draft"
+          v-model:thinking-enabled="thinkingEnabled"
+          :disabled="inputDisabled"
+          :placeholder="inputPlaceholder"
+          :submit-label="submitLabel"
+          :streaming="chat.streaming.value"
+          :stopping="chat.isCancelling.value"
+          :can-stop="chat.canStop.value"
+          @submit="handleSubmit"
+          @pick-attachment="handlePickAttachment"
+          @toggle-language="notifyUpcoming"
+          @start-voice="notifyUpcoming"
+          @clear="handleClear"
+          @stop="handleStop"
+      />
+    </div>
+
     <input ref="fileInputRef" class="mini-file-input" type="file" multiple @change="handleFileChange" />
   </div>
 </template>
+
 
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
@@ -204,25 +207,31 @@ onMounted(() => {
   const root = document.querySelector('.mini-page') as HTMLElement | null
   if (!root) return
 
+  // 标记嵌入态到 :root，供样式使用
+  if (isEmbedded) {
+    document.documentElement.setAttribute('data-embed', '1')
+  }
+
+  // 嵌入模式：不再根据内容高度通知父页面，内页自行占满 iframe 高度，并在 mini-scroll 内滚动
+  if (isEmbedded) {
+    // 可保留对其他 postMessage 的监听；这里无需处理 ai-mini:request-resize
+    window.addEventListener('message', () => {})
+    return
+  }
+
+  // 非嵌入（独立访问）才根据内容高度自适应（保留你原逻辑）
   const postSize = () => {
     const h = Math.ceil(root.getBoundingClientRect().height)
     window.parent?.postMessage({ type: 'ai-mini:resize', height: h }, '*')
   }
+  postSize()
 
-  // 内嵌时才启用
-  if (isEmbedded) {
-    // 初次渲染
-    postSize()
+  const ro = new ResizeObserver(() => postSize())
+  ro.observe(root)
 
-    // 监听布局变化
-    const ro = new ResizeObserver(() => postSize())
-    ro.observe(root)
-
-    // 父页请求时重报
-    window.addEventListener('message', (e) => {
-      if ((e.data || {}).type === 'ai-mini:request-resize') postSize()
-    })
-  }
+  window.addEventListener('message', (e) => {
+    if ((e.data || {}).type === 'ai-mini:request-resize') postSize()
+  })
 })
 
 const hasUserName = computed(() => {
@@ -574,83 +583,58 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.mini-page {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-height: 100vh;
-  padding: 16px;
-  background: var(--ai-app-bg);
+/* ========== 填满父 iframe：只在内部滚动 ========== */
+:global(html, body, #app) {
+  height: 100%;
+  overflow: hidden;           /* 禁止出现第二层滚动条 */
+  background: transparent !important;
+  overscroll-behavior: none;  /* 阻止 iOS 回弹穿透父页 */
 }
 
-.mini-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.mini-header__info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.mini-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--ai-text-primary);
-}
-
-.mini-subtitle {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ai-text-tertiary);
-}
-
-.mini-user {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ai-text-secondary);
-}
-
-.mini-status {
-  min-height: 0;
-}
-
-.mini-status__content {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 13px;
-}
-
-.mini-file-input {
-  display: none;
-}
-
-@media (max-width: 768px) {
-  .mini-page {
-    padding: 12px;
-  }
-
-  .mini-header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-  }
-}
 :root { --ai-app-bg: transparent; }
 
 .mini-page {
+  display: flex; flex-direction: column;
+  height: 100%; min-height: 0;
+  padding: 8px 12px;
   background: transparent;
-  padding: 12px;
 }
 
-/* 内嵌模式更紧凑 */
-:global(body) {
-  background: transparent !important;
+/* 头部：嵌入态更克制 */
+.mini-header {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding: 6px 4px 8px;
+  border-bottom: 1px solid var(--ai-border, #e6ebf1);
+  position: sticky; top: 0; z-index: 2;
+  background: var(--ai-app-bg);
+  backdrop-filter: saturate(1.1) blur(2px);
 }
+.mini-header__info { display:flex; align-items:center; gap:10px; }
+.mini-title { margin:0; font-size:16px; font-weight:700; color: var(--ai-text-primary, #1f2329); }
+.mini-subtitle { margin:0; font-size:12px; color: var(--ai-text-tertiary, #8a8f99); }
+.mini-user { margin:0; font-size:12px; color: var(--ai-text-secondary, #5f656d); }
+.is-embed .mini-subtitle, .is-embed .mini-user { display: none; }
+.open-full { white-space: nowrap; }
+
+/* 状态条（紧凑） */
+.mini-status { min-height: 0; padding-top: 4px; }
+.mini-status__content { display:flex; align-items:center; gap:12px; font-size:13px; }
+.mini-file-input { display:none; }
+
+/* 主体：上滚动聊天区，下固定输入 */
+.mini-body { display:flex; flex-direction:column; min-height:0; flex:1; gap:8px; }
+.mini-scroll {
+  flex:1; min-height:0; overflow:auto;
+  -webkit-overflow-scrolling: touch; scroll-behavior:smooth;
+}
+
+/* 移动端略收紧 */
+@media (max-width: 768px) {
+  .mini-page { padding: 8px; }
+  .mini-header { padding: 6px 0 6px; }
+}
+
+/* 保底：与旧版兼容的透明背景（若上面已覆盖也无碍） */
+:global(body) { background: transparent !important; }
 
 </style>
