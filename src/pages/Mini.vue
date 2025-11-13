@@ -690,8 +690,8 @@ onBeforeUnmount(() => {
   /* ====== 可调变量 ====== */
   --right-rail-w: 104px;   /* 右侧侧栏宽度 */
   --shell-max-w: 1520px;   /* 主体最大宽度 */
-  --page-offset-x: 0px;    /* 主体水平偏移（正右负左） */
-  --chat-gap: 12px;        /* 聊天区与容器的统一边距 */
+  --page-offset-x: calc(-0.5 * var(--right-rail-w));
+  --chat-gap: 8px;         /* 聊天区与容器的统一边距 */
   --composer-h: 112px;     /* 动态：输入区高度（由 JS 写入） */
 
   /* 侧栏尺寸 */
@@ -753,7 +753,6 @@ onBeforeUnmount(() => {
   width: min(var(--shell-max-w), calc(100vw - 32px - var(--right-rail-w)));
   height: calc(100% - 56px);
   margin: 0 auto;
-  margin-right: calc(var(--right-rail-w) + 12px); /* 右边预留侧栏宽度 */
   transform: translateX(var(--page-offset-x));
   padding: 16px;
   display: grid; gap: 16px;
@@ -826,8 +825,9 @@ onBeforeUnmount(() => {
   overflow:auto;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: smooth;
-  background: #eef1f4;
-  border-radius:10px;
+  background: rgba(255,255,255,.96);
+  border: 1px solid #e3e8f0;
+  border-radius:12px;
   padding: 10px;
   overscroll-behavior: contain;
 }
@@ -837,9 +837,9 @@ onBeforeUnmount(() => {
   position: absolute;
   left: var(--chat-gap); right: var(--chat-gap); bottom: var(--chat-gap);
   z-index: 10;
-  border: 1px solid #e6eaf0;
+  border: 1px solid #e3e8f0;
   border-radius: 12px;
-  padding: 8px;
+  padding: 6px 8px;
   background: rgba(255,255,255,.96);
   backdrop-filter: blur(6px) saturate(130%);
   box-shadow: 0 10px 30px rgba(0,0,0,.08);
