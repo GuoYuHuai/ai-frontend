@@ -41,18 +41,33 @@
                   <span class="title">
                     <i class="fa-solid fa-newspaper"></i>公司新闻
                   </span>
-                  <a href="javascript:void(0)">更多+</a>
+                  <a href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=15c1a1c78aabf1bc4ac4af04ea8999f9&cri.q=docStatus%3A30"
+                     target="_blank"
+                     rel="noopener noreferrer"
+                  >
+                    更多+
+                  </a>
                 </div>
-                <div class="carousel">
+                <div v-if="carouselItems.length" class="carousel">
                   <img
                       :src="carouselItems[carouselIndex].src"
                       alt=""
                       @click="handleCarouselClick(carouselItems[carouselIndex])"
                   />
                   <div class="cap">{{ carouselItems[carouselIndex].title }}</div>
-                  <button class="nav-btn prev" aria-label="上一张" @click="carouselPrev">&#10094;</button>
-                  <button class="nav-btn next" aria-label="下一张" @click="carouselNext">&#10095;</button>
-                  <div class="dots">
+                  <button
+                      v-if="carouselItems.length > 1"
+                      class="nav-btn prev"
+                      aria-label="上一张"
+                      @click="carouselPrev"
+                  >&#10094;</button>
+                  <button
+                      v-if="carouselItems.length > 1"
+                      class="nav-btn next"
+                      aria-label="下一张"
+                      @click="carouselNext"
+                  >&#10095;</button>
+                  <div v-if="carouselItems.length > 1" class="dots">
                     <span
                         v-for="(_, idx) in carouselItems"
                         :key="idx"
@@ -62,24 +77,40 @@
                     />
                   </div>
                 </div>
+                <div v-else class="carousel carousel--empty">暂无公司新闻</div>
               </div>
 
-              <div class="block notice-card">
+              <div class="block notice-card" ref="noticeCardRef">
                 <div class="section-title">
-                  <span class="title">
-                    <i class="fa-solid fa-bell"></i>通知公告
-                  </span>
-                  <a class="more" href="javascript:void(0)">更多</a>
+    <span class="title">
+      <i class="fa-solid fa-bell"></i>通知公告
+    </span>
+                  <a
+                      class="more"
+                      href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=13f89f0aecc9570a269328c4ea8b510d&cri.q=docStatus%3A30"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                  >
+                    更多
+                  </a>
                 </div>
-                <ul class="notice-list">
-                  <li v-for="(it, i) in noticeItems.slice(0, 6)" :key="i">
+                <ul class="notice-list" ref="noticeListRef">
+                  <li v-for="(it, i) in visibleNoticeItems" :key="i">
                     <i class="fa-solid fa-bullhorn"></i>
                     <a :href="it.link" :title="it.title">{{ it.title }}</a>
                     <time>{{ it.date }}</time>
                   </li>
                 </ul>
-                <a class="more" href="javascript:void(0)">查看全部 »</a>
+                <a
+                    class="more"
+                    href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=13f89f0aecc9570a269328c4ea8b510d&cri.q=docStatus%3A30"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                  查看全部 »
+                </a>
               </div>
+
             </div>
 
             <!-- 右：智能助手 -->
@@ -165,7 +196,7 @@
 
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import ChatArea from '@/components/ChatArea.vue'
 import InputBar from '@/components/InputBar.vue'
@@ -198,15 +229,57 @@ const NAV_TARGET_URL: string = ''  // 若所有项都跳同一地址就在此填
 
 // 侧栏图标：默认用 FA 类名即可立即生效；若以后想换 iconfont，只需把 icon 改成 '#icon-xxx' 并填 ICONFONT_JS_URL
 const sideNav = ref<NavItem[]>([
-  { key: 'workbench',   label: '工作台',   icon: 'fa-regular fa-rectangle-list', path: '/workbench' },
-  { key: 'expense',     label: '费控平台', icon: 'fa-solid fa-wallet',           path: '/expense' },
-  { key: 'doc',         label: '公文管理', icon: 'fa-solid fa-file-signature',   path: '/doc' },
-  { key: 'news',        label: '新闻管理', icon: 'fa-regular fa-file-lines',     path: '/news', badge: 'NEW' },
-  { key: 'flow',        label: '流程管理', icon: 'fa-solid fa-diagram-project',  path: '/workflow' },
-  { key: 'meeting',     label: '会议管理', icon: 'fa-solid fa-people-group',     path: '/meeting' },
-  { key: 'contract',    label: '合同管理', icon: 'fa-solid fa-file-contract',    path: '/contract' },
-  { key: 'supervision', label: '督办管理', icon: 'fa-regular fa-clock',          path: '/supervision' }
+  {
+    key: 'workbench',
+    label: '工作台',
+    icon: 'fa-regular fa-rectangle-list',
+    href: '/sys/portal/sys_portal_page/sysPortalPage.do?method=view&fdId=16d43fd68f2030518ed36f240a1ab755'
+  },
+  {
+    key: 'expense',
+    label: '费控平台',
+    icon: 'fa-solid fa-wallet',
+    href: '/sys/portal/sys_portal_page/sysPortalPage.do?method=view&fdId=16d4c462a2a7066a69376a648a0b0230'
+  },
+  {
+    key: 'doc',
+    label: '公文管理',
+    icon: 'fa-solid fa-file-signature',
+    href: '/km/imissive/'
+  },
+  {
+    key: 'news',
+    label: '新闻管理',
+    icon: 'fa-regular fa-file-lines',
+    badge: 'NEW',
+    href: '/sys/news/'
+  },
+  {
+    key: 'flow',
+    label: '流程管理',
+    icon: 'fa-solid fa-diagram-project',
+    href: '/km/review/'
+  },
+  {
+    key: 'meeting',
+    label: '会议管理',
+    icon: 'fa-solid fa-people-group',
+    href: '/km/imeeting/'
+  },
+  {
+    key: 'contract',
+    label: '合同管理',
+    icon: 'fa-solid fa-file-contract',
+    href: '/km/contract/'
+  },
+  {
+    key: 'supervision',
+    label: '督办管理',
+    icon: 'fa-regular fa-clock',
+    href: '/km/supervise/index.jsp?j_module=true#j_path=%2FDuBanALL&mydoc=all'
+  }
 ])
+
 
 // 工具：判断是否 symbol & 安全字符串
 const isSymbol = (v: unknown): v is string => typeof v === 'string' && v.startsWith('#')
@@ -448,31 +521,163 @@ const noop = () => {}
 
 /** ====== 示例数据（放到上方，避免未定义提示） ====== */
 type CarouselItem = { src: string; title: string; link?: string }
-const carouselItems = ref<CarouselItem[]>([
-  { src:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'%3E%3Crect width='1280' height='720' fill='%231b6dc1'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%23fff' font-size='48'%3E公司新闻 1%3C/text%3E%3C/svg%3E", title:'集团展会亮相，推动产业协同', link:'#' },
-  { src:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'%3E%3Crect width='1280' height='720' fill='%23d14424'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%23fff' font-size='48'%3E公司新闻 2%3C/text%3E%3C/svg%3E", title:'数智化转型取得阶段性成果', link:'#' },
-  { src:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'%3E%3Crect width='1280' height='720' fill='%230b8457'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%23fff' font-size='48'%3E公司新闻 3%3C/text%3E%3C/svg%3E", title:'创新业务落地服务民生', link:'#' }
-])
+type NoticeItem = { title: string; date: string; link: string }
+
+type RawNewsItem = {
+  newsId?: string
+  title?: string
+  publishTime?: string
+  photoUrl?: string | null
+  viewUrl?: string | null
+}
+
+type LatestNewsResponse = {
+  success?: boolean
+  companyNews?: RawNewsItem[]
+  noticeNews?: RawNewsItem[]
+}
+
+const carouselItems = ref<CarouselItem[]>([])
+
+
 const carouselIndex = ref(0)
 let carouselTimer: number | null = null
-const renderCarousel = (idx: number) => { carouselIndex.value = (idx + carouselItems.value.length) % carouselItems.value.length }
+
+const renderCarousel = (idx: number) => {
+  const total = carouselItems.value.length
+  if (!total) {
+    carouselIndex.value = 0
+    return
+  }
+  carouselIndex.value = (idx + total) % total
+}
 const carouselNext = () => { renderCarousel(carouselIndex.value + 1); restartAuto() }
 const carouselPrev = () => { renderCarousel(carouselIndex.value - 1); restartAuto() }
 const setCarousel = (idx: number) => { renderCarousel(idx); restartAuto() }
 const restartAuto = () => {
   if (carouselTimer) window.clearInterval(carouselTimer)
+  if (carouselItems.value.length <= 1) {
+    carouselTimer = null
+    return
+  }
   carouselTimer = window.setInterval(() => { renderCarousel(carouselIndex.value + 1) }, 5000)
 }
 const handleCarouselClick = (item: CarouselItem) => { if (item.link) window.location.href = item.link }
+const noticeItems = ref<NoticeItem[]>([])
 
-const noticeItems = ref<{title:string; date:string; link:string}[]>([
-  {title:'档案管理系统上线', date:'2025-07-03', link:'#'},
-  {title:'启用公司非业务合同流程的通知', date:'2025-04-23', link:'#'},
-  {title:'财务结账日调整通知', date:'2025-04-17', link:'#'},
-  {title:'关于国庆假期安排的通知', date:'2025-09-28', link:'#'},
-  {title:'信息安全培训报名', date:'2025-09-15', link:'#'},
-  {title:'机房维护停机通告', date:'2025-08-30', link:'#'}
-])
+// ===== 通知公告：自适应显示条数，铺满当前高度 =====
+const noticeCardRef = ref<HTMLElement | null>(null)
+const noticeListRef = ref<HTMLElement | null>(null)
+
+const visibleNoticeCount = ref(6)
+
+const visibleNoticeItems = computed(() => {
+  const total = noticeItems.value.length
+  if (!total) return []
+  const count = Math.max(1, Math.min(visibleNoticeCount.value, total))
+  return noticeItems.value.slice(0, count)
+})
+
+let noticeResizeObserver: ResizeObserver | null = null
+
+const updateVisibleNoticeCount = () => {
+  const listEl = noticeListRef.value
+  if (!listEl) return
+
+  const { height: containerHeight } = listEl.getBoundingClientRect()
+  const total = noticeItems.value.length
+
+  // 没高度或者没数据就不用算了
+  if (!containerHeight || !total) {
+    visibleNoticeCount.value = total
+    return
+  }
+
+  // 取第一行的高度作为一行的行高
+  const firstItem = listEl.querySelector('li') as HTMLElement | null
+  const rowHeight = firstItem
+      ? firstItem.getBoundingClientRect().height
+      : 32  // 兜底一个行高
+
+  if (!rowHeight) return
+
+  const maxRows = Math.floor(containerHeight / rowHeight)
+
+  // 至少 1 条，最多不超过总数
+  visibleNoticeCount.value = Math.max(1, Math.min(maxRows, total))
+}
+
+// 新闻/通知数据变化时，根据新高度重新算一遍
+watch(noticeItems, () => {
+  nextTick(() => {
+    updateVisibleNoticeCount()
+  })
+})
+
+
+const NEWS_ENDPOINT = '/sys/api/news/latest'
+
+const normalizeNewsLink = (viewUrl?: string | null, newsId?: string) => {
+  if (viewUrl && viewUrl.trim()) return viewUrl
+  if (newsId && newsId.trim()) {
+    return `/sys/news/sys_news_main/sysNewsMain.do?method=view&fdId=${encodeURIComponent(newsId)}`
+  }
+  return '#'
+}
+
+const formatNewsDate = (publishTime?: string) => {
+  if (!publishTime) return ''
+  const [date] = publishTime.split(' ')
+  return date || publishTime
+}
+
+const fetchLatestNews = async () => {
+  try {
+    const response = await fetch(NEWS_ENDPOINT, { credentials: 'include' })
+    if (!response.ok) {
+      throw new Error(`获取新闻失败（${response.status}）`)
+    }
+    const payload = (await response.json()) as LatestNewsResponse
+    if (!payload?.success) {
+      throw new Error('获取新闻失败')
+    }
+    const companyNews = Array.isArray(payload.companyNews) ? payload.companyNews : []
+    const noticeNews = Array.isArray(payload.noticeNews) ? payload.noticeNews : []
+
+    carouselItems.value = companyNews
+        // 只保留有图片的新闻
+        .filter((item) => !!item.photoUrl && !!item.photoUrl.trim())
+        .map((item) => ({
+          // 这里一定有 photoUrl，直接用即可
+          src: item.photoUrl!.trim(),
+          title: item.title ?? '',
+          link: normalizeNewsLink(item.viewUrl, item.newsId),
+        }))
+        .filter((item) => item.title)
+
+
+    noticeItems.value = noticeNews
+        .map((item) => ({
+          title: item.title ?? '',
+          date: formatNewsDate(item.publishTime),
+          link: normalizeNewsLink(item.viewUrl, item.newsId),
+        }))
+        .filter((item) => item.title)
+
+// DOM 更新后再算一次可见条数，保证铺满
+    await nextTick()
+    updateVisibleNoticeCount()
+
+    if (carouselItems.value.length) {
+      renderCarousel(0)
+    }
+    restartAuto()
+
+  } catch (error) {
+    console.error('加载新闻数据失败', error)
+    ElMessage.error(error instanceof Error ? error.message : '新闻数据加载失败')
+  }
+}
 
 /** ====== 二屏切换 & 大屏预加载（原逻辑保留） ====== */
 const viewportRef = ref<HTMLElement | null>(null)
@@ -627,6 +832,16 @@ onMounted(() => {
   ensureFontAwesome()   // 确保有 FA
   injectIconfont()      // 可选：若配置了 iconfont，就加载
 
+  // 监听通知公告卡片大小变化（包含浏览器窗口缩放、高度变化等）
+  if ('ResizeObserver' in window) {
+    noticeResizeObserver = new ResizeObserver(() => {
+      updateVisibleNoticeCount()
+    })
+    if (noticeCardRef.value) {
+      noticeResizeObserver.observe(noticeCardRef.value)
+    }
+  }
+
   const vp = viewportRef.value
   if (!vp) return
   vh = Math.round(window.innerHeight)
@@ -656,14 +871,20 @@ onMounted(() => {
   vp.addEventListener('touchend', onTouchEnd, { passive: true })
   window.addEventListener('resize', () => { vh = Math.round(window.innerHeight); setY(screen === 0 ? 0 : -vh, false) })
 
-  restartAuto()
+  void fetchLatestNews()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('wheel', onWheel as any)
+
   if (ro) ro.disconnect()
+  if (noticeResizeObserver) noticeResizeObserver.disconnect()
+
   if (carouselTimer) window.clearInterval(carouselTimer)
+  carouselTimer = null
 })
+
+
 </script>
 
 <style scoped>
@@ -779,6 +1000,7 @@ onBeforeUnmount(() => {
 
 .carousel{ position:relative; border-radius:10px; overflow:hidden; background:#e9eef4; aspect-ratio: 16/9; width:100%; height:auto; min-height:320px; }
 .carousel img{ width:100%; height:100%; object-fit:cover; display:block; }
+.carousel--empty{ display:flex; align-items:center; justify-content:center; color:#5f708a; font-size:16px; font-weight:500; }
 .cap{ position:absolute; left:0; right:0; bottom:0; padding:10px 14px; color:#fff; background:linear-gradient(to top,rgba(0,0,0,.55),rgba(0,0,0,0)); font-size:13px; }
 .nav-btn{ position:absolute; top:50%; transform:translateY(-50%); width:34px; height:34px; border-radius:50%; background:rgba(0,0,0,.35); color:#fff; border:0; cursor:pointer; }
 .nav-btn:hover{ background:rgba(0,0,0,.55) } .prev{ left:8px } .next{ right:8px }
@@ -786,13 +1008,61 @@ onBeforeUnmount(() => {
 .dot{ width:8px; height:8px; border-radius:50%; background:#fff; opacity:.45; cursor:pointer; }
 .dot.active{ opacity:1; background:#0a74c0 }
 
-.notice-card{ display:grid; grid-template-rows:auto 1fr auto; min-height:0; }
-.notice-list{ list-style:none; margin:0; padding:0; display:grid; grid-auto-rows:32px; --rows:6; max-height:calc(var(--rows) * 32px); overflow:auto; }
-.notice-list li{ display:flex; align-items:center; gap:10px; padding:0 4px; border-radius:6px; }
-.notice-list li:hover{ background:#f6f8fb }
-.notice-list i{ font-size:18px; color:#0a74c0; opacity:.9 }
-.notice-list a{ flex:1; min-width:0; color:#222; text-decoration:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.notice-list time{ color:#666; font-size:12px }
+/* 通知卡片本身，顺便加个 overflow 防止内部元素撑出 */
+.notice-card{
+  display:grid;
+  grid-template-rows:auto 1fr auto;
+  min-height:0;
+  overflow:hidden;
+}
+
+/* 列表容器：不滚动，由 JS 控制条数 */
+.notice-list{
+  list-style:none;
+  margin:0;
+  padding:0;
+  display:grid;
+  grid-auto-rows:32px;
+  align-content:start;
+  height:100%;
+  overflow:hidden;
+}
+
+/* 每一行：3 列布局（图标 | 标题 | 日期） */
+.notice-list li{
+  display:grid;
+  grid-template-columns:auto 1fr auto;
+  align-items:center;
+  column-gap:8px;
+  padding:0 4px;
+  border-radius:6px;
+}
+.notice-list li:hover{ background:#f6f8fb; }
+
+/* 图标保持原样 */
+.notice-list i{
+  font-size:18px;
+  color:#0a74c0;
+  opacity:.9;
+}
+
+/* 标题：占中间这一列，多了省略号 */
+.notice-list a{
+  min-width:0;
+  color:#222;
+  text-decoration:none;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+/* 日期：固定宽度，永远显示完整，不会被压扁 */
+.notice-list time{
+  color:#666;
+  font-size:12px;
+  white-space:nowrap;
+}
+
 .more{ align-self:flex-end; color:#0a74c0; text-decoration:none; font-weight:600; margin-top:6px }
 
 /* 右列：智能助手 */
@@ -858,7 +1128,6 @@ onBeforeUnmount(() => {
   z-index:11; padding:12px 22px; border-radius:999px; border:0; cursor:pointer;
   background:rgba(0,0,0,.45); color:#fff; font-weight:800; letter-spacing:.5px
 }
-.back-btn:hover{ background:rgba(0,0,0,.65) }
 .back-btn:hover{ background:rgba(0,0,0,.65) }
 
 /* 小屏：必要时隐藏侧栏 */
