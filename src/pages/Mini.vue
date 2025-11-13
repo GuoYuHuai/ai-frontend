@@ -691,7 +691,7 @@ onBeforeUnmount(() => {
   --right-rail-w: 104px;   /* 右侧侧栏宽度 */
   --shell-max-w: 1520px;   /* 主体最大宽度 */
   --page-offset-x: calc(-0.5 * var(--right-rail-w));
-  --chat-gap: 8px;         /* 聊天区与容器的统一边距 */
+  --chat-gap: 8px;     /* 聊天区与容器的统一边距 */
   --composer-h: 112px;     /* 动态：输入区高度（由 JS 写入） */
 
   /* 侧栏尺寸 */
@@ -828,7 +828,6 @@ onBeforeUnmount(() => {
   background: rgba(255,255,255,.96);
   border: 1px solid #e3e8f0;
   border-radius:12px;
-  padding: 10px;
   overscroll-behavior: contain;
 }
 
@@ -838,8 +837,6 @@ onBeforeUnmount(() => {
   left: var(--chat-gap); right: var(--chat-gap); bottom: var(--chat-gap);
   z-index: 10;
   border: 1px solid #e3e8f0;
-  border-radius: 12px;
-  padding: 6px 8px;
   background: rgba(255,255,255,.96);
   backdrop-filter: blur(6px) saturate(130%);
   box-shadow: 0 10px 30px rgba(0,0,0,.08);
@@ -861,6 +858,7 @@ onBeforeUnmount(() => {
   z-index:11; padding:12px 22px; border-radius:999px; border:0; cursor:pointer;
   background:rgba(0,0,0,.45); color:#fff; font-weight:800; letter-spacing:.5px
 }
+.back-btn:hover{ background:rgba(0,0,0,.65) }
 .back-btn:hover{ background:rgba(0,0,0,.65) }
 
 /* 小屏：必要时隐藏侧栏 */

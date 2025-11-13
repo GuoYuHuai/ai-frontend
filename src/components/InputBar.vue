@@ -51,7 +51,7 @@
             :disabled="disabled"
             @change="handleThinkingChange"
           />
-          <span class="input-bar__thinking-label">思考过程</span>
+          <span class="input-bar__thinking-label">深度思考</span>
         </label>
         <span class="input-bar__counter">{{ charCount }} 字</span>
         <el-button text size="small" class="input-bar__action" :disabled="disabled" @click="clear">
@@ -205,6 +205,7 @@ const handleThinkingChange = (value: boolean) => {
   gap: 6px;
   font-size: 12px;
   color: var(--ai-text-tertiary);
+  margin-right: 30px;
 }
 
 .input-bar__thinking.is-disabled {
