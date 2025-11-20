@@ -1,7 +1,7 @@
 <template>
   <div class="mini-page" :class="{ 'is-embed': isEmbedded }">
-    <!-- ===== 视口（两屏） ===== -->
-    <div class="viewport" ref="viewportRef">
+    <!-- ===== 视口（单屏） ===== -->
+    <div class="viewport">
       <!-- ===== 右侧半透明导航条（固定最右，铺满高度） ===== -->
       <aside class="side-nav" aria-label="快速导航">
         <button
@@ -30,163 +30,151 @@
         </button>
       </aside>
 
-      <div class="snap-wrapper" ref="snapRef">
-        <!-- ============ 屏一：门户 ============ -->
-        <section class="screen home">
-          <div class="shell">
-            <!-- 左：公司新闻 + 通知公告 -->
-            <div class="col-card left-col">
-              <div class="block news-card">
-                <div class="section-title">
-                  <span class="title">
-                    <i class="fa-solid fa-newspaper"></i>公司新闻
-                  </span>
-                  <a href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=15c1a1c78aabf1bc4ac4af04ea8999f9&cri.q=docStatus%3A30"
-                     target="_blank"
-                     rel="noopener noreferrer"
-                  >
-                    更多+
-                  </a>
-                </div>
-                <div v-if="carouselItems.length" class="carousel">
-                  <img
-                      :src="carouselItems[carouselIndex].src"
-                      alt=""
-                      @click="handleCarouselClick(carouselItems[carouselIndex])"
-                  />
-                  <div class="cap">{{ carouselItems[carouselIndex].title }}</div>
-                  <button
-                      v-if="carouselItems.length > 1"
-                      class="nav-btn prev"
-                      aria-label="上一张"
-                      @click="carouselPrev"
-                  >&#10094;</button>
-                  <button
-                      v-if="carouselItems.length > 1"
-                      class="nav-btn next"
-                      aria-label="下一张"
-                      @click="carouselNext"
-                  >&#10095;</button>
-                  <div v-if="carouselItems.length > 1" class="dots">
-                    <span
-                        v-for="(_, idx) in carouselItems"
-                        :key="idx"
-                        class="dot"
-                        :class="{ active: idx === carouselIndex }"
-                        @click="setCarousel(idx)"
-                    />
-                  </div>
-                </div>
-                <div v-else class="carousel carousel--empty">暂无公司新闻</div>
+      <section class="home">
+        <div class="shell">
+          <!-- 左：公司新闻 + 通知公告 -->
+          <div class="col-card left-col">
+            <div class="block news-card">
+              <div class="section-title">
+                <span class="title">
+                  <i class="fa-solid fa-newspaper"></i>公司新闻
+                </span>
+                <a href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=15c1a1c78aabf1bc4ac4af04ea8999f9&cri.q=docStatus%3A30"
+                   target="_blank"
+                   rel="noopener noreferrer"
+                >
+                  更多+
+                </a>
               </div>
+              <div v-if="carouselItems.length" class="carousel">
+                <img
+                    :src="carouselItems[carouselIndex].src"
+                    alt=""
+                    @click="handleCarouselClick(carouselItems[carouselIndex])"
+                />
+                <div class="cap">{{ carouselItems[carouselIndex].title }}</div>
+                <button
+                    v-if="carouselItems.length > 1"
+                    class="nav-btn prev"
+                    aria-label="上一张"
+                    @click="carouselPrev"
+                >&#10094;</button>
+                <button
+                    v-if="carouselItems.length > 1"
+                    class="nav-btn next"
+                    aria-label="下一张"
+                    @click="carouselNext"
+                >&#10095;</button>
+                <div v-if="carouselItems.length > 1" class="dots">
+                  <span
+                      v-for="(_, idx) in carouselItems"
+                      :key="idx"
+                      class="dot"
+                      :class="{ active: idx === carouselIndex }"
+                      @click="setCarousel(idx)"
+                  />
+                </div>
+              </div>
+              <div v-else class="carousel carousel--empty">暂无公司新闻</div>
+            </div>
 
-              <div class="block notice-card" ref="noticeCardRef">
-                <div class="section-title">
+            <div class="block notice-card" ref="noticeCardRef">
+              <div class="section-title">
     <span class="title">
       <i class="fa-solid fa-bell"></i>通知公告
     </span>
-                  <a
-                      class="more"
-                      href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=13f89f0aecc9570a269328c4ea8b510d&cri.q=docStatus%3A30"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                  >
-                    更多
-                  </a>
-                </div>
-                <ul class="notice-list" ref="noticeListRef">
-                  <li v-for="(it, i) in visibleNoticeItems" :key="i">
-                    <i class="fa-solid fa-bullhorn"></i>
-                    <a :href="it.link" :title="it.title">{{ it.title }}</a>
-                    <time>{{ it.date }}</time>
-                  </li>
-                </ul>
                 <a
                     class="more"
                     href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=13f89f0aecc9570a269328c4ea8b510d&cri.q=docStatus%3A30"
                     target="_blank"
                     rel="noopener noreferrer"
                 >
-                  查看全部 »
+                  更多
                 </a>
               </div>
-
+              <ul class="notice-list" ref="noticeListRef">
+                <li v-for="(it, i) in visibleNoticeItems" :key="i">
+                  <i class="fa-solid fa-bullhorn"></i>
+                  <a :href="it.link" :title="it.title">{{ it.title }}</a>
+                  <time>{{ it.date }}</time>
+                </li>
+              </ul>
+              <a
+                  class="more"
+                  href="/sys/news/?categoryId=13f89f0aecc9570a269328c4ea8b510d#j_path=%2FdocCategory&docCategory=13f89f0aecc9570a269328c4ea8b510d&cri.q=docStatus%3A30"
+                  target="_blank"
+                  rel="noopener noreferrer"
+              >
+                查看全部 »
+              </a>
             </div>
 
-            <!-- 右：智能助手 -->
-            <div class="col-card mid-col">
-              <button
-                  class="open-full-fab"
-                  type="button"
-                  title="打开完整界面"
-                  @click.stop.prevent="openFull"
-              >↗</button>
+          </div>
 
-              <!-- 聊天卡片（无边框、扩大有效宽度） -->
+          <!-- 右：智能助手 -->
+          <div class="col-card mid-col">
+            <button
+                class="open-full-fab"
+                type="button"
+                title="打开完整界面"
+                @click.stop.prevent="openFull"
+            >↗</button>
+
+            <!-- 聊天卡片（无边框、扩大有效宽度） -->
+            <div
+                class="chat-card"
+                :style="{ '--composer-h': composerPx }"
+            >
+              <!-- 聊天滚动区（底部为输入栏实时预留空间） -->
               <div
-                  class="chat-card"
-                  ref="chatCardRef"
-                  :style="{ '--composer-h': composerPx }"
+                  class="mini-scroll"
+                  role="region"
+                  aria-label="聊天记录（滚动）"
+                  ref="miniScrollRef"
               >
-                <!-- 聊天滚动区（底部为输入栏实时预留空间） -->
-                <div
-                    class="mini-scroll"
-                    role="region"
-                    aria-label="聊天记录（滚动）"
-                    ref="miniScrollRef"
-                >
-                  <ChatArea
-                      :tab="'qa'"
-                      :session-id="currentSessionId"
-                      :is-mobile="true"
-                      :messages="chat.messages"
-                      :upload-tasks="uploadTasks"
-                      :attachments="completedAttachments"
-                      :history-files="historyFiles"
-                      :is-streaming="chat.streaming"
-                      :is-sending="chat.sending"
-                      :chat-enabled="chatEnabled"
-                      @start-new="handleNewSession"
-                      @use-example="handleExample"
-                      @toggle-sidebar="noop"
-                      @remove-attachment="handleRemoveAttachment"
-                      @view-attachment="showAttachmentDetail"
-                      @delete-attachment="confirmDeleteHistoryAttachment"
-                  />
-                </div>
+                <ChatArea
+                    :tab="'qa'"
+                    :session-id="currentSessionId"
+                    :is-mobile="true"
+                    :messages="chat.messages"
+                    :upload-tasks="uploadTasks"
+                    :attachments="completedAttachments"
+                    :history-files="historyFiles"
+                    :is-streaming="chat.streaming"
+                    :is-sending="chat.sending"
+                    :chat-enabled="chatEnabled"
+                    @start-new="handleNewSession"
+                    @use-example="handleExample"
+                    @toggle-sidebar="noop"
+                    @remove-attachment="handleRemoveAttachment"
+                    @view-attachment="showAttachmentDetail"
+                    @delete-attachment="confirmDeleteHistoryAttachment"
+                />
+              </div>
 
-                <!-- 覆盖式输入栏（与对话区同宽，不会遮住末行内容） -->
-                <div class="input-wrap" ref="inputWrapRef">
-                  <InputBar
-                      v-model="draft"
-                      v-model:thinking-enabled="thinkingEnabled"
-                      :disabled="inputDisabled"
-                      :placeholder="inputPlaceholder"
-                      :submit-label="submitLabel"
-                      :streaming="chat.streaming.value"
-                      :stopping="chat.isCancelling.value"
-                      :can-stop="chat.canStop.value"
-                      @submit="handleSubmit"
-                      @pick-attachment="handlePickAttachment"
-                      @toggle-language="notifyUpcoming"
-                      @start-voice="notifyUpcoming"
-                      @clear="handleClear"
-                      @stop="handleStop"
-                  />
-                </div>
+              <!-- 覆盖式输入栏（与对话区同宽，不会遮住末行内容） -->
+              <div class="input-wrap" ref="inputWrapRef">
+                <InputBar
+                    v-model="draft"
+                    v-model:thinking-enabled="thinkingEnabled"
+                    :disabled="inputDisabled"
+                    :placeholder="inputPlaceholder"
+                    :submit-label="submitLabel"
+                    :streaming="chat.streaming.value"
+                    :stopping="chat.isCancelling.value"
+                    :can-stop="chat.canStop.value"
+                    @submit="handleSubmit"
+                    @pick-attachment="handlePickAttachment"
+                    @toggle-language="notifyUpcoming"
+                    @start-voice="notifyUpcoming"
+                    @clear="handleClear"
+                    @stop="handleStop"
+                />
               </div>
             </div>
           </div>
-
-          <div class="drag-hint">↓ 下拉进入业务大屏</div>
-        </section>
-
-        <!-- ============ 屏二：业务大屏 ============ -->
-        <section class="screen big">
-          <button class="back-btn" type="button" @click="snapTo(0)">返回门户</button>
-          <iframe id="bigScreen" ref="bigScreenRef" title="业务大屏" allowfullscreen :src="bigIframeSrc" />
-        </section>
-      </div>
+        </div>
+      </section>
     </div>
 
     <!-- 隐藏的文件选择 -->
@@ -679,21 +667,16 @@ const fetchLatestNews = async () => {
   }
 }
 
-/** ====== 二屏切换 & 大屏预加载（原逻辑保留） ====== */
-const viewportRef = ref<HTMLElement | null>(null)
-const snapRef = ref<HTMLElement | null>(null)
-const chatCardRef = ref<HTMLElement | null>(null)
+/** ====== 布局 & 输入栏高度适配 ====== */
 const miniScrollRef = ref<HTMLElement | null>(null)
 const inputWrapRef = ref<HTMLElement | null>(null)
-
-const BIG_SCREEN_URL = 'http://168.10.11.24:8443/bigScreen'
-const bigScreenRef = ref<HTMLIFrameElement | null>(null)
-const bigIframeSrc = ref<string>('') // 懒加载
 
 // 输入框高度监测：确保最底部内容不被遮挡
 const composerHeight = ref<number>(112)
 const composerPx = computed(() => `${composerHeight.value}px`)
 let ro: ResizeObserver | null = null
+let stopWatch: (() => void) | null = null
+const handleResize = () => { updateComposerHeight(); updateVisibleNoticeCount() }
 const updateComposerHeight = () => {
   const el = inputWrapRef.value
   const h = el ? Math.round(el.getBoundingClientRect().height) : 0
@@ -703,128 +686,6 @@ const updateComposerHeight = () => {
   if (sc) {
     const nearBottom = sc.scrollHeight - (sc.scrollTop + sc.clientHeight) < 48
     if (nearBottom) sc.scrollTop = sc.scrollHeight
-  }
-}
-
-let screen = 0
-let pulling = 0
-let animating = false
-const resist = 0.45, threshold = 160, settleMs = 520
-let vh = Math.round(window.innerHeight)
-
-function setY(y: number, withTransition = false) {
-  const el = snapRef.value
-  if (!el) return
-  const Y = Math.round(y)
-  el.style.transition = withTransition ? `transform ${settleMs}ms cubic-bezier(.22,1,.36,1)` : 'none'
-  el.style.transform = `translateY(${Y}px)`
-}
-function snapTo(idx: number) {
-  animating = true; screen = idx; pulling = 0
-  if (screen === 1) mountBigScreen()
-  setY(idx === 0 ? 0 : -vh, true)
-  window.setTimeout(() => { animating = false }, settleMs + 20)
-}
-function isOverChat(ev: any): boolean {
-  const el = chatCardRef.value
-  if (!el) return false
-  const path = typeof ev.composedPath === 'function' ? ev.composedPath() : []
-  if (Array.isArray(path) && path.some((n: any) => n === el || (n?.classList && n.classList.contains('chat-card')))) return true
-  const pt = (ev.touches && ev.touches[0]) || ev
-  if (!pt || typeof pt.clientX !== 'number' || typeof pt.clientY !== 'number') return false
-  const r = el.getBoundingClientRect()
-  return pt.clientX >= r.left && pt.clientX <= r.right && pt.clientY >= r.top && pt.clientY <= r.bottom
-}
-
-let wheelTimer: number | null = null
-function onWheel(e: WheelEvent) {
-  if (e.ctrlKey) return
-  if (screen === 1) return
-  if (isOverChat(e)) return
-  if (hasScrollableY(e.target as Element)) return
-  e.preventDefault()
-  if (animating) return
-  const dy = e.deltaY
-  if (screen === 0 && dy > 0) {
-    pulling = Math.min(vh, pulling + dy * resist)
-    setY(-pulling)
-  }
-  if (wheelTimer) window.clearTimeout(wheelTimer)
-  wheelTimer = window.setTimeout(() => {
-    const dist = Math.abs(pulling)
-    if (dist > threshold) snapTo(1); else snapTo(0)
-  }, 120)
-}
-
-let startY = 0, moving = false, touchInChat = false
-function onTouchStart(e: TouchEvent) {
-  if (animating) return
-  touchInChat = isOverChat(e)
-  if (touchInChat) return
-  startY = e.touches[0].clientY; moving = true
-}
-function onTouchMove(e: TouchEvent) {
-  if (touchInChat) return
-  if (!moving || animating) return
-  if (screen === 1) return
-  if (hasScrollableY(e.target as Element)) return
-  const y = e.touches[0].clientY
-  const dy = y - startY
-  if (screen === 0 && dy < 0) {
-    pulling = Math.min(vh, (-dy) * resist)
-    setY(-pulling)
-    e.preventDefault()
-  }
-}
-function onTouchEnd() {
-  if (touchInChat) { touchInChat = false; return }
-  if (!moving || animating) return
-  moving = false
-  const dist = Math.abs(pulling)
-  if (dist > threshold) snapTo(1); else snapTo(0)
-}
-function hasScrollableY(el: Element | null): boolean {
-  while (el && el !== document.body) {
-    const s = getComputedStyle(el)
-    const can = /(auto|scroll)/.test(s.overflowY) && (el.scrollHeight > el.clientHeight)
-    if (can) return true
-    el = el.parentElement
-  }
-  return false
-}
-
-// 业务大屏：预加载
-function preloadBigScreen() {
-  if (!BIG_SCREEN_URL) return
-  if (document.getElementById('bigscreen-preload')) return
-  const pre = document.createElement('iframe')
-  pre.id = 'bigscreen-preload'
-  pre.src = BIG_SCREEN_URL
-  pre.tabIndex = -1
-  pre.setAttribute('aria-hidden', 'true')
-  pre.style.position = 'absolute'
-  pre.style.left = '-99999px'
-  pre.style.top = '0'
-  pre.style.width = '1px'
-  pre.style.height = '1px'
-  pre.style.opacity = '0'
-  pre.style.pointerEvents = 'none'
-  document.body.appendChild(pre)
-}
-function mountBigScreen() {
-  if (!BIG_SCREEN_URL) return
-  const pre = document.getElementById('bigscreen-preload') as HTMLIFrameElement | null
-  const holder = bigScreenRef.value
-  if (!holder) return
-  if (pre) {
-    pre.id = 'bigScreen'
-    pre.removeAttribute('aria-hidden')
-    pre.removeAttribute('tabIndex')
-    pre.style.cssText = 'position:absolute;inset:0;width:100vw;height:100vh;border:0;border-radius:0;background:#0b1220'
-    holder.replaceWith(pre)
-    bigScreenRef.value = pre
-  } else if (!holder.getAttribute('src')) {
-    bigIframeSrc.value = BIG_SCREEN_URL
   }
 }
 
@@ -842,11 +703,6 @@ onMounted(() => {
     }
   }
 
-  const vp = viewportRef.value
-  if (!vp) return
-  vh = Math.round(window.innerHeight)
-  setY(0, false)
-
   // 监听输入框尺寸，动态更新底部留白；并保持“粘底”体验
   const iw = inputWrapRef.value
   if ('ResizeObserver' in window && iw) {
@@ -855,30 +711,19 @@ onMounted(() => {
     updateComposerHeight()
   } else {
     setTimeout(updateComposerHeight, 0)
-    window.addEventListener('resize', updateComposerHeight)
   }
-  // 当消息数量变化时，若靠近底部则继续粘底
-  watch(() => chat.messages.value.length, () => updateComposerHeight())
-
-  if ('requestIdleCallback' in window) {
-    ;(window as any).requestIdleCallback(preloadBigScreen, { timeout: 3000 })
-  } else {
-    setTimeout(preloadBigScreen, 1500)
-  }
-  window.addEventListener('wheel', onWheel, { passive: false })
-  vp.addEventListener('touchstart', onTouchStart, { passive: true })
-  vp.addEventListener('touchmove', onTouchMove, { passive: false })
-  vp.addEventListener('touchend', onTouchEnd, { passive: true })
-  window.addEventListener('resize', () => { vh = Math.round(window.innerHeight); setY(screen === 0 ? 0 : -vh, false) })
+  // 当消息数量变化或窗口尺寸变化时，保持“粘底”体验
+  stopWatch = watch(() => chat.messages.value.length, () => updateComposerHeight())
+  window.addEventListener('resize', handleResize)
 
   void fetchLatestNews()
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('wheel', onWheel as any)
-
   if (ro) ro.disconnect()
   if (noticeResizeObserver) noticeResizeObserver.disconnect()
+  stopWatch?.()
+  window.removeEventListener('resize', handleResize)
 
   if (carouselTimer) window.clearInterval(carouselTimer)
   carouselTimer = null
@@ -890,22 +735,24 @@ onBeforeUnmount(() => {
 <style scoped>
 /* ===== 全局容器占满；背景铺满 ===== */
 :global(html, body, #app) {
-  height: 100%;
+  min-height: 100%;
   margin: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: #f3f5f8 !important;
-  overscroll-behavior: none;
+  overscroll-behavior-y: contain;
   font: 14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
 }
 
 /* 根容器 */
-.mini-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; background: transparent; }
+.mini-page { position: relative; display: flex; flex-direction: column; min-height: 100vh; background: transparent; }
 
-/* ===== 视口（两屏） ===== */
+/* ===== 视口（单屏） ===== */
 .viewport{
   position:relative;
-  width:100vw; height:100vh;
-  overflow:hidden; touch-action:none;
+  width:100%; min-height:100vh;
+  padding: 12px 0 20px;
+  overflow-x:hidden;
   background: url(/scdb_bg.png) center/cover no-repeat;
 
   /* ====== 可调变量 ====== */
@@ -922,9 +769,7 @@ onBeforeUnmount(() => {
   --nav-icon-size: 36px;   /* 图标尺寸 */
   --nav-icon-color: #e8edf6;
 }
-@supports (height: 100svh){ .viewport{ height: 100svh; } }
-.snap-wrapper{ position:absolute; inset:0; will-change:transform; transform:translateY(0); }
-.screen{ width:100vw; height:100vh; background: transparent !important; }
+@supports (height: 100svh){ .viewport{ min-height: 100svh; } }
 
 /* ===== 右侧半透明导航：占满高度，右侧贴边 ===== */
 .side-nav{
@@ -969,15 +814,15 @@ onBeforeUnmount(() => {
   background:#f56c6c; border-radius:999px; font-weight:700;
 }
 
-/* ===== 屏一：两列（主体可水平挪动，不影响侧栏） ===== */
+/* ===== 门户主体两列布局 ===== */
 .shell{
   width: min(var(--shell-max-w), calc(100vw - 32px - var(--right-rail-w)));
-  height: calc(100% - 56px);
+  min-height: calc(100vh - 120px);
   margin: 0 auto;
   transform: translateX(var(--page-offset-x));
   padding: 16px;
   display: grid; gap: 16px;
-  grid-template-columns: minmax(720px, 1.05fr) minmax(520px, 0.95fr);
+  grid-template-columns: minmax(680px, 1.05fr) minmax(500px, 0.95fr);
   align-items: stretch;
 }
 .col-card{
@@ -1066,7 +911,7 @@ onBeforeUnmount(() => {
 .more{ align-self:flex-end; color:#0a74c0; text-decoration:none; font-weight:600; margin-top:6px }
 
 /* 右列：智能助手 */
-.mid-col{ display:flex; flex-direction:column; height:100%; min-height:0; position:relative; }
+.mid-col{ display:flex; flex-direction:column; height:100%; min-height:560px; position:relative; }
 
 /* 打开完整界面（仅助手板块显示） */
 .open-full-fab{
@@ -1112,27 +957,31 @@ onBeforeUnmount(() => {
   box-shadow: 0 10px 30px rgba(0,0,0,.08);
 }
 
-/* 屏幕提示 & 返回 */
-.drag-hint{
-  position:absolute; left:50%; transform:translateX(-50%);
-  bottom: calc(56px / 2);
-  z-index:5; padding:6px 10px; border-radius:999px;
-  background:rgba(0,0,0,.5); color:#fff; font-size:12px; user-select:none; pointer-events:none;
+/* 宽屏到中屏的渐进收缩 */
+@media (max-width: 1400px) {
+  .shell{
+    grid-template-columns: minmax(560px, 1fr) minmax(440px, 0.95fr);
+    --page-offset-x: calc(-0.35 * var(--right-rail-w));
+  }
 }
-.home .shell{ height: calc(100% - 56px); }
 
-.big{ position:relative; width:100vw; height:100vh; padding:0; margin:0 }
-.big iframe{ position:absolute; inset:0; width:100vw; height:100vh; border:0; border-radius:0; background:#0b1220 }
-.back-btn{
-  position:absolute; left:50%; top:14px; transform:translateX(-50%);
-  z-index:11; padding:12px 22px; border-radius:999px; border:0; cursor:pointer;
-  background:rgba(0,0,0,.45); color:#fff; font-weight:800; letter-spacing:.5px
-}
-.back-btn:hover{ background:rgba(0,0,0,.65) }
-
-/* 小屏：必要时隐藏侧栏 */
+/* 小屏：必要时隐藏侧栏，并改为单列 */
 @media (max-width: 1200px) {
   .side-nav{ display:none; }
-  .shell{ width: calc(100vw - 24px); transform: none !important; margin-right: 0; }
+  .viewport{ padding: 10px 0 18px; }
+  .shell{
+    width: min(100%, calc(100vw - 24px));
+    transform: none !important;
+    grid-template-columns: 1fr;
+    min-height: auto;
+  }
+  .mid-col{ min-height: 540px; }
+}
+
+@media (max-width: 900px) {
+  .viewport{ --chat-gap: 6px; }
+  .shell{ width: min(100%, calc(100vw - 16px)); padding: 12px; gap: 12px; }
+  .carousel{ min-height: 240px; }
+  .col-card{ padding: 10px; }
 }
 </style>
