@@ -126,21 +126,20 @@
                 :style="{ '--composer-h': composerPx }"
             >
               <!-- 聊天滚动区（底部为输入栏实时预留空间） -->
-              <div
-                  class="mini-scroll"
-                  role="region"
-                  aria-label="聊天记录（滚动）"
-                  ref="miniScrollRef"
-              >
-                <ChatArea
-                    :tab="'qa'"
-                    :session-id="currentSessionId"
-                    :is-mobile="true"
-                    :messages="chat.messages"
-                    :upload-tasks="uploadTasks"
-                    :attachments="completedAttachments"
-                    :history-files="historyFiles"
-                    :is-streaming="chat.streaming"
+            <div
+                class="mini-scroll"
+                role="region"
+                aria-label="聊天记录（滚动）"
+                ref="miniScrollRef"
+            >
+              <ChatArea
+                  :tab="'qa'"
+                  :session-id="currentSessionId"
+                  :messages="chat.messages"
+                  :upload-tasks="uploadTasks"
+                  :attachments="completedAttachments"
+                  :history-files="historyFiles"
+                  :is-streaming="chat.streaming"
                     :is-sending="chat.sending"
                     :chat-enabled="chatEnabled"
                     @start-new="handleNewSession"
@@ -557,7 +556,8 @@ const noticeItems = ref<NoticeItem[]>([])
 const noticeCardRef = ref<HTMLElement | null>(null)
 const noticeListRef = ref<HTMLElement | null>(null)
 
-const visibleNoticeCount = ref(6)
+const MIN_NOTICE_ROWS = 4
+const visibleNoticeCount = ref(MIN_NOTICE_ROWS)
 
 const visibleNoticeItems = computed(() => {
   const total = noticeItems.value.length
@@ -591,8 +591,8 @@ const updateVisibleNoticeCount = () => {
 
   const maxRows = Math.floor(containerHeight / rowHeight)
 
-  // 至少 1 条，最多不超过总数
-  visibleNoticeCount.value = Math.max(1, Math.min(maxRows, total))
+  // 至少 MIN_NOTICE_ROWS 条，最多不超过总数
+  visibleNoticeCount.value = Math.max(MIN_NOTICE_ROWS, Math.min(maxRows, total))
 }
 
 // 新闻/通知数据变化时，根据新高度重新算一遍
@@ -870,6 +870,7 @@ onBeforeUnmount(() => {
   grid-auto-rows:32px;
   align-content:start;
   height:100%;
+  min-height:192px;
   overflow:hidden;
 }
 
@@ -976,6 +977,17 @@ onBeforeUnmount(() => {
     min-height: auto;
   }
   .mid-col{ min-height: 540px; }
+}
+
+.mini-file-input{
+  position:absolute;
+  width:1px;
+  height:1px;
+  padding:0;
+  margin:-1px;
+  border:0;
+  clip: rect(0 0 0 0);
+  overflow:hidden;
 }
 
 @media (max-width: 900px) {
