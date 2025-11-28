@@ -798,7 +798,9 @@ watch(
       return
     }
     if (id !== previous) {
-      chat.setHistoryId(id, { reset: true })
+      if (chat.historyId.value !== id) {
+        chat.setHistoryId(id, { reset: true })
+      }
       applyHistoryAttachments(getPersistedAttachments(id), { mergePersisted: false })
     }
     void loadHistoryDetail(id)
