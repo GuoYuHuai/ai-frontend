@@ -26,7 +26,7 @@ export const redeemOtt = async (payload: RedeemOttPayload): Promise<RedeemOttRes
 
 export const issueOtt = async (): Promise<IssueOttResponse> => {
   const response: AxiosResponse<IssueOttResponse> = await axios.get(
-    'http://168.10.11.24:8443/oa/api/sso/ott/issue',
+    'https://portal.scdb.com.cn:8443/oa/api/sso/ott/issue',
     { withCredentials: true },
   )
   return response.data

@@ -716,6 +716,9 @@ onMounted(() => {
   stopWatch = watch(() => chat.messages.value.length, () => updateComposerHeight())
   window.addEventListener('resize', handleResize)
 
+  // ✅ 新增：mini 页挂载时也尝试用 OA Cookie 做一次单点登录
+  void attemptAutoLogin({ silent: true })
+
   void fetchLatestNews()
 })
 
@@ -819,12 +822,17 @@ onBeforeUnmount(() => {
   width: min(var(--shell-max-w), calc(100vw - 32px - var(--right-rail-w)));
   min-height: calc(100vh - 120px);
   margin: 0 auto;
-  transform: translateX(var(--page-offset-x));
+  /* 同时平移 + 等比缩小 10% */
+  transform: translateX(var(--page-offset-x)) scale(0.9);
+  transform-origin: top center;
+
   padding: 16px;
-  display: grid; gap: 16px;
+  display: grid;
+  gap: 16px;
   grid-template-columns: minmax(680px, 1.05fr) minmax(500px, 0.95fr);
   align-items: stretch;
 }
+
 .col-card{
   height:100%;
   background:#fff;
@@ -966,18 +974,20 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 小屏：必要时隐藏侧栏，并改为单列 */
 @media (max-width: 1200px) {
   .side-nav{ display:none; }
   .viewport{ padding: 10px 0 18px; }
   .shell{
     width: min(100%, calc(100vw - 24px));
-    transform: none !important;
+    /* 小屏也保持 0.9 等比缩小，但不再左右平移 */
+    transform: scale(0.9);
+    transform-origin: top center;
     grid-template-columns: 1fr;
     min-height: auto;
   }
   .mid-col{ min-height: 540px; }
 }
+
 
 .mini-file-input{
   position:absolute;

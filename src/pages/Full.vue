@@ -55,7 +55,7 @@
         <ChatArea
           class="full-main__chat"
           :tab="currentTab"
-          :session-id="sessionId"
+          :session-id="activeHistoryId"
           :is-mobile="isMobile"
           :messages="chat.messages"
           :upload-tasks="uploadTasks"
@@ -567,6 +567,9 @@ const mapHistoryToSession = (item: HistoryLike, existing?: SessionItem | null): 
 const historiesInitialized = ref(false)
 const historyDetailLoading = ref(false)
 const latestHistoryDetailId = ref<string | null>(null)
+// 标记“刚刚在当前页面新建”的会话，用于避免立即再次拉取详情导致首条消息被覆盖
+const justCreatedHistoryId = ref<string | null>(null)
+
 
 const TABS: TabKey[] = ['qa', 'write', 'kb', 'data', 'meeting', 'vision']
 const DEFAULT_TAB: TabKey = 'qa'
@@ -726,7 +729,10 @@ const createAndActivateHistory = async (): Promise<string | null> => {
     chat.setHistoryId(created.id, { reset: true })
     applyHistoryAttachments([], { mergePersisted: false })
     historiesInitialized.value = true
+    // 记录这个会话是“当前页面刚刚创建”的
+    justCreatedHistoryId.value = created.id
     return created.id
+
   } catch (error) {
     console.error('[history] failed to create', error)
     ElMessage.error('创建对话失败，请稍后重试')
@@ -771,8 +777,13 @@ const currentTab = computed<TabKey>(() => {
 })
 
 const sessionId = computed(() => {
-  const raw = route.params.id
-  return typeof raw === 'string' ? raw : null
+  // 1）优先使用 /session/:id 的路由参数
+  const paramId = typeof route.params.id === 'string' ? route.params.id : null
+  if (paramId) return paramId
+
+  // 2）兼容 mini 页通过 ?session=xxx 传进来的会话 ID
+  const queryId = typeof route.query.session === 'string' ? route.query.session : null
+  return queryId
 })
 
 const activeHistoryId = computed(() => chat.historyId.value ?? sessionId.value)
@@ -788,24 +799,35 @@ watch(
 )
 
 watch(
-  sessionId,
-  (id, previous) => {
-    sessionStore.setCurrentSession(id)
-    if (!id) {
-      latestHistoryDetailId.value = null
-      chat.setHistoryId(null, { reset: true })
-      applyHistoryAttachments([], { mergePersisted: false })
-      return
-    }
-    if (id !== previous) {
-      if (chat.historyId.value !== id) {
-        chat.setHistoryId(id, { reset: true })
+    sessionId,
+    (id, previous) => {
+      sessionStore.setCurrentSession(id)
+
+      if (!id) {
+        latestHistoryDetailId.value = null
+        chat.setHistoryId(null, { reset: true })
+        applyHistoryAttachments([], { mergePersisted: false })
+        return
       }
-      applyHistoryAttachments(getPersistedAttachments(id), { mergePersisted: false })
-    }
-    void loadHistoryDetail(id)
-  },
-  { immediate: true },
+
+      // 如果这个会话是“刚刚在当前页面新建”的，不需要立刻拉一次详情，
+      // 交给 sendMessage / 流式响应自己维护 messages，避免覆盖首条消息
+      if (justCreatedHistoryId.value === id) {
+        justCreatedHistoryId.value = null
+        applyHistoryAttachments(getPersistedAttachments(id), { mergePersisted: false })
+        return
+      }
+
+      if (id !== previous) {
+        if (chat.historyId.value !== id) {
+          chat.setHistoryId(id, { reset: true })
+        }
+        applyHistoryAttachments(getPersistedAttachments(id), { mergePersisted: false })
+      }
+
+      void loadHistoryDetail(id)
+    },
+    { immediate: true },
 )
 
 watch(

@@ -6,7 +6,7 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const backendUrl = env.VITE_BACKEND_URL || 'http://172.31.11.100:18000'
+  const backendUrl = env.VITE_BACKEND_URL || 'https://portal.scdb.com.cn:8443'
 
   const normalizeProxyBase = (value?: string) => {
     if (!value) return ''
