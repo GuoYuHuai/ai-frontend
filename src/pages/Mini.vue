@@ -759,19 +759,21 @@ onBeforeUnmount(() => {
   background: url(/scdb_bg.png) center/cover no-repeat;
 
   /* ====== 可调变量 ====== */
-  --right-rail-w: 104px;   /* 右侧侧栏宽度 */
+  --right-rail-w: 96px;    /* 右侧侧栏宽度：略减小 */
   --shell-max-w: 1520px;   /* 主体最大宽度 */
   --page-offset-x: calc(-0.5 * var(--right-rail-w));
-  --chat-gap: 8px;     /* 聊天区与容器的统一边距 */
+  --chat-gap: 8px;         /* 聊天区与容器的统一边距 */
   --composer-h: 112px;     /* 动态：输入区高度（由 JS 写入） */
 
-  /* 侧栏尺寸 */
-  --rail-padding-y: 18px;  /* 侧栏上下内边距 */
-  --nav-item-h: 96px;      /* 导航项固定高度（等高） */
-  --nav-item-gap: 14px;    /* 导航项间距 */
-  --nav-icon-size: 36px;   /* 图标尺寸 */
+  /* 侧栏尺寸（整体瘦身一圈） */
+  --rail-padding-y: 12px;  /* 侧栏上下内边距：18 -> 12 */
+  --nav-item-h: 72px;      /* 导航项高度：96 -> 72 */
+  --nav-item-gap: 12px;    /* 导航项间距：14 -> 10 */
+  --nav-icon-size: 32px;   /* 图标尺寸：36 -> 30 */
   --nav-icon-color: #e8edf6;
 }
+
+
 @supports (height: 100svh){ .viewport{ min-height: 100svh; } }
 
 /* ===== 右侧半透明导航：占满高度，右侧贴边 ===== */
@@ -808,7 +810,7 @@ onBeforeUnmount(() => {
 .side-nav__icon{ position: relative; width: var(--nav-icon-size); height: var(--nav-icon-size); }
 .side-nav__icon .icon{ width:100%; height:100%; display:block; fill: var(--nav-icon-color); }
 .side-nav__icon i{ font-size: var(--nav-icon-size); color: var(--nav-icon-color); }
-.side-nav__label{ font-size: 13px; line-height: 1; }
+.side-nav__label{ font-size: 12px; line-height: 1; }
 
 /* “NEW”等徽标（可选） */
 .side-nav__badge{
