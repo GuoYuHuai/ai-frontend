@@ -191,6 +191,7 @@ import { CHAT_FEATURE_ENABLED } from '@/config'
 import { createHistory, editHistory } from '@/apis/history'
 import { useAuth } from '@/composables/useAuth'
 import { useChatSession } from '@/composables/useChatSession'
+import { useTokenKeepAlive } from '@/composables/useTokenKeepAlive'
 import { useUploader } from '@/composables/useUploader'
 import type { Attachment, ChatMessage } from '@/types'
 
@@ -328,6 +329,7 @@ const router = useRouter()
 const chat = useChatSession()
 const uploader = useUploader({ chunkSize: 2 * 1024 * 1024, concurrency: 2, validation: { maxSize: 50 * 1024 * 1024 } })
 const { user, hasValidToken, autoLoading, autoError, autoLoginWithCookie } = useAuth()
+useTokenKeepAlive({ refreshSkewMs: 60_000, onError: () => {}, silent: true })
 
 const DEFAULT_SESSION_TITLE = '新建会话'
 const SESSION_TITLE_MAX_LENGTH = 8

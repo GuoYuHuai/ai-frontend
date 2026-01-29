@@ -17,11 +17,14 @@ export interface UseWSOptions {
   heartbeatMessage?: string | ArrayBuffer | Blob | (() => string | ArrayBuffer | Blob)
   bearerToken?: MaybeRefOrGetter<string | null | undefined>
   binaryType?: BinaryType
+  networkAware?: boolean
+  maxSilentMs?: number | null
 }
 
 type SocketStatus = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
 
-const DEFAULT_RETRY_DELAYS = [1000, 2000, 4000]
+const DEFAULT_RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000]
+const DEFAULT_MAX_RETRY = 20
 const PROTOCOL_TOKEN_PATTERN = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/
 
 const sanitizeProtocolToken = (value: string): string | null => {
@@ -43,13 +46,19 @@ export const useWS = (
   const error = ref<Event | CloseEvent | null>(null)
 
   const retryDelays = options.retryDelays ?? DEFAULT_RETRY_DELAYS
-  const maxRetry = options.maxRetry ?? retryDelays.length
+  const maxRetry = options.maxRetry ?? DEFAULT_MAX_RETRY
   const autoReconnect = options.autoReconnect ?? true
+  const networkAware = options.networkAware ?? true
 
   let retryCount = 0
   let reconnectTimer: number | undefined
   let heartbeatTimer: number | undefined
-  let lastActivity = Date.now()
+  let lastReceiveAt = Date.now()
+  let lastSendAt = Date.now()
+  let manuallyClosed = false
+  let reconnecting = false
+
+  const isOnline = () => (typeof navigator !== 'undefined' ? navigator.onLine : true)
 
   const clearReconnectTimer = () => {
     if (reconnectTimer) {
@@ -65,9 +74,10 @@ export const useWS = (
     }
   }
 
-  const cleanup = () => {
+  const cleanup = (markClosed = true) => {
     clearReconnectTimer()
     clearHeartbeatTimer()
+    reconnecting = false
     if (socket.value) {
       try {
         socket.value.close()
@@ -76,7 +86,9 @@ export const useWS = (
       }
     }
     socket.value = null
-    status.value = 'closed'
+    if (markClosed) {
+      status.value = 'closed'
+    }
   }
 
   const scheduleHeartbeat = () => {
@@ -88,26 +100,42 @@ export const useWS = (
       const payload =
         typeof heartbeatPayload === 'function' ? heartbeatPayload() : heartbeatPayload
       if (payload !== undefined) {
-        socket.value.send(payload)
+        try {
+          socket.value.send(payload)
+          lastSendAt = Date.now()
+        } catch (sendError) {
+          console.warn('[ws] heartbeat send error', sendError)
+        }
       }
-      if (Date.now() - lastActivity > options.heartbeatInterval! * 2) {
-        socket.value.close()
+      if (options.maxSilentMs && options.maxSilentMs > 0) {
+        const silentFor = Date.now() - Math.max(lastReceiveAt, lastSendAt)
+        if (silentFor > options.maxSilentMs) {
+          try {
+            socket.value.close()
+          } catch (closeError) {
+            console.warn('[ws] close error', closeError)
+          }
+        }
       }
     }, options.heartbeatInterval)
   }
 
   const scheduleReconnect = () => {
     if (!autoReconnect) return
+    if (manuallyClosed) return
+    if (reconnecting) return
     if (retryCount >= maxRetry) return
+    if (networkAware && !isOnline()) return
     const delay = retryDelays[Math.min(retryCount, retryDelays.length - 1)]
+    const jitter = Math.floor(delay * 0.2 * Math.random())
     retryCount += 1
     clearReconnectTimer()
     reconnectTimer = window.setTimeout(() => {
-      connect()
-    }, delay)
+      connect(undefined, { resetRetry: false })
+    }, delay + jitter)
   }
 
-  const connect = (overrideUrl?: string | null) => {
+  const connect = (overrideUrl?: string | null, opts: { resetRetry?: boolean } = {}) => {
     const targetUrl = overrideUrl ?? toValue(url)
     if (!targetUrl) {
       cleanup()
@@ -115,11 +143,23 @@ export const useWS = (
       return
     }
 
-    cleanup()
+    if (networkAware && !isOnline()) {
+      status.value = 'error'
+      return
+    }
+
+    if (reconnecting) return
+    reconnecting = true
+    manuallyClosed = false
+
+    cleanup(false)
     error.value = null
-    retryCount = 0
+    if (opts.resetRetry) {
+      retryCount = 0
+    }
     status.value = 'connecting'
-    lastActivity = Date.now()
+    lastReceiveAt = Date.now()
+    lastSendAt = Date.now()
 
     const token = options.bearerToken ? toValue(options.bearerToken) : undefined
     // 按文档要求，通过子协议传递鉴权信息：
@@ -132,6 +172,9 @@ export const useWS = (
         requestedProtocols.push('Bearer', sanitized)
       }
     }
+    if (Array.isArray(options.protocols) && options.protocols.length) {
+      requestedProtocols.push(...options.protocols)
+    }
     const ws = new WebSocket(targetUrl, requestedProtocols.length ? requestedProtocols : undefined)
 
 
@@ -142,24 +185,29 @@ export const useWS = (
     socket.value = ws
 
     ws.onopen = (event: Event) => {
+      reconnecting = false
       status.value = 'open'
       retryCount = 0
+      lastReceiveAt = Date.now()
+      lastSendAt = Date.now()
       handlers.onOpen?.(event)
       scheduleHeartbeat()
     }
 
     ws.onmessage = (event: MessageEvent<unknown>) => {
-      lastActivity = Date.now()
+      lastReceiveAt = Date.now()
       handlers.onMessage?.(event)
     }
 
     ws.onerror = (event: Event) => {
+      reconnecting = false
       error.value = event
       status.value = 'error'
       handlers.onError?.(event)
     }
 
     ws.onclose = (event: CloseEvent) => {
+      reconnecting = false
       error.value = event
       status.value = 'closed'
       handlers.onClose?.(event)
@@ -168,18 +216,20 @@ export const useWS = (
   }
 
   const close = () => {
+    manuallyClosed = true
     retryCount = maxRetry
     cleanup()
   }
 
   const reconnect = () => {
-    retryCount = 0
-    connect()
+    manuallyClosed = false
+    connect(undefined, { resetRetry: true })
   }
 
   const send = (payload: string | ArrayBuffer | Blob) => {
     if (socket.value && socket.value.readyState === WebSocket.OPEN) {
       socket.value.send(payload)
+      lastSendAt = Date.now()
     } else {
       console.warn('[ws] socket not ready, message dropped')
     }
@@ -188,9 +238,8 @@ export const useWS = (
   watch(
     () => toValue(url),
     (value) => {
-      retryCount = 0
       if (value) {
-        connect(value)
+        connect(value, { resetRetry: true })
       } else {
         cleanup()
       }
@@ -198,7 +247,26 @@ export const useWS = (
     { immediate: options.immediate ?? true },
   )
 
+  const handleOnline = () => {
+    if (!manuallyClosed && status.value !== 'open') {
+      reconnect()
+    }
+  }
+
+  const handleOffline = () => {
+    clearReconnectTimer()
+  }
+
+  if (typeof window !== 'undefined' && networkAware) {
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+  }
+
   onBeforeUnmount(() => {
+    if (typeof window !== 'undefined' && networkAware) {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
     close()
   })
 

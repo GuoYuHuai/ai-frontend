@@ -186,6 +186,7 @@ import { createHistory, deleteHistory, editHistory, fetchHistoryDetail, fetchHis
 import { deleteFiles, fetchFileDetail, type FileDetailResponse } from '@/apis/upload'
 import { CHAT_FEATURE_ENABLED } from '@/config'
 import { useAuth } from '@/composables/useAuth'
+import { useTokenKeepAlive } from '@/composables/useTokenKeepAlive'
 import type { Attachment, ChatMessage, HistoryDetail, HistorySummary, SessionItem, TabKey } from '@/types'
 import { useChatSession } from '@/composables/useChatSession'
 import { useUploader, UPLOAD_CANCELLED_MESSAGE } from '@/composables/useUploader'
@@ -201,6 +202,11 @@ const sessionStore = useSessionStore()
 const uiStore = useUIStore()
 const chat = useChatSession()
 const { user, hasValidToken, autoLoading, autoError, autoLoginWithCookie } = useAuth()
+useTokenKeepAlive({
+  refreshSkewMs: 60_000,
+  onError: () => {},
+  silent: true,
+})
 const uploader = useUploader({
   chunkSize: 2 * 1024 * 1024,
   concurrency: 2,
