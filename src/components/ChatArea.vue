@@ -62,7 +62,8 @@
                     class="chat-message__placeholder"
                   >
                     <el-icon class="chat-message__spinner"><Loading /></el-icon>
-                    <span>助手正在思考…</span>
+                    <span v-if="message.meta?.connectionLost">连接中断，正在重连…</span>
+                    <span v-else>助手正在思考…</span>
                   </div>
                   <div
                     v-else-if="message.role === 'assistant' && message.status === 'cancelled'"

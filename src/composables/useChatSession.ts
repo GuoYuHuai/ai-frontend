@@ -2,6 +2,7 @@ import { ElMessage } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 
 import { CHAT_FEATURE_ENABLED, resolveWsUrl } from '@/config'
+import { fetchHistoryDetail } from '@/apis/history'
 import type {
   Attachment,
   ChatMessage,
@@ -103,8 +104,11 @@ const transformHistoryMessage = (record: HistoryMessagePayload): ChatMessage => 
 
 const longestOverlap = (source: string, target: string): number => {
   const maxLength = Math.min(source.length, target.length)
-  for (let length = maxLength; length > 0; length -= 1) {
-    if (source.slice(-length) === target.slice(0, length)) {
+  const windowSize = Math.min(maxLength, 1024)
+  const sourceTail = source.slice(-windowSize)
+  const targetHead = target.slice(0, windowSize)
+  for (let length = windowSize; length > 0; length -= 1) {
+    if (sourceTail.slice(-length) === targetHead.slice(0, length)) {
       return length
     }
   }
@@ -311,9 +315,82 @@ export const useChatSession = () => {
   }
 
   const userStore = useUserStore()
-  const token = computed(() => userStore.token)
+  const token = computed(() => (userStore.hasValidToken ? userStore.token : null))
 
   const wsUrl = ref<string | null>(typeof window !== 'undefined' ? resolveWsUrl() : null)
+  const streamBuffers = new Map<string, MessageContentSegment[]>()
+  let flushScheduled = false
+  let recoverTimer: number | null = null
+  let recoverDeadline = 0
+
+  const stopRecoveryPoll = () => {
+    if (recoverTimer) {
+      window.clearInterval(recoverTimer)
+      recoverTimer = null
+    }
+  }
+
+  const scheduleFlush = () => {
+    if (flushScheduled) return
+    flushScheduled = true
+    if (typeof window === 'undefined') {
+      flushScheduled = false
+      for (const [chatId, segments] of streamBuffers.entries()) {
+        if (!segments.length) continue
+        const target = messages.value.find(
+          (item) => item.role === 'assistant' && item.meta?.chatId === chatId,
+        )
+        if (target) mergeSegments(target, segments)
+        streamBuffers.set(chatId, [])
+      }
+      return
+    }
+    window.requestAnimationFrame(() => {
+      flushScheduled = false
+      for (const [chatId, segments] of streamBuffers.entries()) {
+        if (!segments.length) continue
+        const target = messages.value.find(
+          (item) => item.role === 'assistant' && item.meta?.chatId === chatId,
+        )
+        if (target) mergeSegments(target, segments)
+        streamBuffers.set(chatId, [])
+      }
+    })
+  }
+
+  const startRecoveryPoll = () => {
+    if (typeof window === 'undefined') return
+    if (!historyId.value) return
+    if (recoverTimer) return
+    recoverDeadline = Date.now() + 90_000
+    recoverTimer = window.setInterval(async () => {
+      if (!historyId.value || !activeChatId.value) return
+      if (Date.now() > recoverDeadline) {
+        stopRecoveryPoll()
+        return
+      }
+      try {
+        const detail = await fetchHistoryDetail({ id: historyId.value })
+        const target = messages.value.find(
+          (item) => item.role === 'assistant' && item.meta?.chatId === activeChatId.value,
+        )
+        if (!target) return
+        const lastAssistant = [...(detail.messages ?? [])]
+          .reverse()
+          .find((item) => item.role === 'assistant')
+        if (!lastAssistant) return
+        const segments = normalizeSegments(lastAssistant.content)
+        const nextText = flattenSegments(segments)
+        const currentText = target.content ?? ''
+        if (nextText && nextText.length > currentText.length) {
+          target.segments = segments
+          target.content = nextText
+        }
+      } catch (pollError) {
+        console.warn('[chat] failed to recover history', pollError)
+      }
+    }, 2000)
+  }
 
   const handleStreamPayload = (payload: ChatAgentStreamData) => {
     if (payload.history_id && typeof payload.history_id === 'string') {
@@ -346,7 +423,15 @@ export const useChatSession = () => {
     const shouldIgnoreSegments = runState === 'cancelling' || runState === 'cancelled'
 
     if (!shouldIgnoreSegments && segments.length) {
-      mergeSegments(target, segments)
+      const chatId = payload.chat_id
+      const buffered = streamBuffers.get(chatId) ?? []
+      buffered.push(...segments)
+      streamBuffers.set(chatId, buffered)
+      scheduleFlush()
+      if (target.meta?.connectionLost) {
+        target.meta = { ...(target.meta ?? {}), connectionLost: false }
+      }
+      stopRecoveryPoll()
     }
 
     if (payload.stream_finished) {
@@ -361,6 +446,10 @@ export const useChatSession = () => {
         target.status = 'done'
         clearChatRunState(payload.chat_id)
       }
+      if (target.meta?.connectionLost) {
+        target.meta = { ...(target.meta ?? {}), connectionLost: false }
+      }
+      stopRecoveryPoll()
       streaming.value = false
       activeAssistantId.value = null
       activeChatId.value = null
@@ -402,6 +491,7 @@ export const useChatSession = () => {
     streaming.value = false
     activeAssistantId.value = null
     activeChatId.value = null
+    stopRecoveryPoll()
   }
 
   const handleSocketMessage = (event: MessageEvent<unknown>) => {
@@ -432,6 +522,7 @@ export const useChatSession = () => {
         }
         lastStoppingChatId.value = null
         streaming.value = false
+        stopRecoveryPoll()
         error.value = reason
         if (reason) {
           ElMessage.error(reason)
@@ -446,51 +537,41 @@ export const useChatSession = () => {
     }
   }
 
+  const markConnectionLost = () => {
+    if (!activeChatId.value || !activeAssistantId.value) return
+    const target = messages.value.find((item) => item.id === activeAssistantId.value)
+    if (!target) return
+    if (target.status === 'done' || target.status === 'error' || target.status === 'cancelled') {
+      return
+    }
+    target.status = 'streaming'
+    target.meta = { ...(target.meta ?? {}), connectionLost: true }
+    streaming.value = true
+    startRecoveryPoll()
+  }
+
   const { status: socketStatus, send: socketSend, reconnect, close } = useWS(
     wsUrl,
     {
       onMessage: handleSocketMessage,
       onOpen: () => {
-        streaming.value = false
-      },
-      onError: () => {
-        if (streaming.value) {
-          streaming.value = false
-          const target = activeAssistantId.value
-            ? messages.value.find((item) => item.id === activeAssistantId.value)
-            : null
-          if (target && target.status !== 'done') {
-            target.status = 'error'
-          }
-          if (activeChatId.value) {
-            clearChatRunState(activeChatId.value)
-          }
-          lastStoppingChatId.value = null
-          activeAssistantId.value = null
-          activeChatId.value = null
-        }
-      },
-      onClose: () => {
-        if (streaming.value) {
-          streaming.value = false
+        if (activeChatId.value) {
           const target = activeAssistantId.value
             ? messages.value.find((item) => item.id === activeAssistantId.value)
             : null
           if (target) {
-            if (target.status === 'streaming') {
-              target.status = 'done'
-            }
-            if (target.status === 'cancelled') {
-              target.meta = { ...(target.meta ?? {}), stopStatus: 'cancelled' }
-            }
+            target.meta = { ...(target.meta ?? {}), connectionLost: false }
           }
-          if (activeChatId.value) {
-            clearChatRunState(activeChatId.value)
-          }
-          lastStoppingChatId.value = null
-          activeAssistantId.value = null
-          activeChatId.value = null
+          stopRecoveryPoll()
+          return
         }
+        streaming.value = false
+      },
+      onError: () => {
+        markConnectionLost()
+      },
+      onClose: () => {
+        markConnectionLost()
       },
     },
     {
@@ -565,6 +646,8 @@ export const useChatSession = () => {
     error.value = null
     activeAssistantId.value = null
     activeChatId.value = null
+    streamBuffers.clear()
+    stopRecoveryPoll()
     resetRunStates()
   }
 
@@ -582,6 +665,8 @@ export const useChatSession = () => {
     error.value = null
     activeAssistantId.value = null
     activeChatId.value = null
+    streamBuffers.clear()
+    stopRecoveryPoll()
     resetRunStates()
   }
 
@@ -595,6 +680,8 @@ export const useChatSession = () => {
       error.value = null
       activeAssistantId.value = null
       activeChatId.value = null
+      streamBuffers.clear()
+      stopRecoveryPoll()
       resetRunStates()
     }
   }
